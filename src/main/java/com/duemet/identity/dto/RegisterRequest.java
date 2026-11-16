@@ -13,7 +13,7 @@ public class RegisterRequest {
     private String email;
 
     @NotBlank
-    @Size(min = 6, max = 40)
+    @Size(min = 8, max = 72, message = "Password must be 8-72 characters")
     private String password;
 
     /** CUSTOMER | BUSINESS_OWNER — legacy; prefer accountType. */

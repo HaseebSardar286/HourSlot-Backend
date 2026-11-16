@@ -154,6 +154,10 @@ public class ProviderController {
     public ResponseEntity<?> publish(@AuthenticationPrincipal CustomUserDetails userDetails) {
         User user = requireUser(userDetails);
         Business business = requireBusiness(userDetails);
+        if (user.getEmailVerifiedAt() == null) {
+            return ResponseEntity.status(403).body(java.util.Map.of(
+                    "message", "Verify your email address before publishing your listing."));
+        }
         if (TenancyService.isIndividualDisabled(business)) {
             return ResponseEntity.status(403).body(java.util.Map.of(
                     "message", "Disabled individual listings cannot be published."));

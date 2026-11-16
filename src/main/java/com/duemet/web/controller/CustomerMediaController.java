@@ -40,7 +40,8 @@ public class CustomerMediaController {
             return ResponseEntity.badRequest().body(new MessageResponse("File is empty."));
         }
         String contentType = file.getContentType() != null ? file.getContentType() : "";
-        if (!com.duemet.media.services.ImageUploadValidator.isAllowed(contentType)) {
+        if (!com.duemet.media.services.ImageUploadValidator.isAllowed(contentType)
+                || !com.duemet.media.services.ImageUploadValidator.hasImageSignature(file.getBytes())) {
             return ResponseEntity.badRequest().body(new MessageResponse(
                     com.duemet.media.services.ImageUploadValidator.rejectionMessage()));
         }

@@ -23,6 +23,11 @@ public class MailService {
     @Value("${spring.mail.username:}")
     private String mailFrom;
 
+    /** Escape user/provider-controlled text before placing it in an HTML email. */
+    private static String e(String value) {
+        return value == null ? "" : org.springframework.web.util.HtmlUtils.htmlEscape(value);
+    }
+
     public void sendEmail(String to, String subject, String contentHtml) {
         if (mailSender == null) {
             log.warn("Mail not configured — logging email instead. to={}, subject={}", to, subject);
@@ -59,6 +64,10 @@ public class MailService {
 
     public void sendBookingCreatedEmail(
             String email, String customerName, String serviceName, String timeStr, String branchName) {
+        customerName = e(customerName);
+        serviceName = e(serviceName);
+        timeStr = e(timeStr);
+        branchName = e(branchName);
         String subject = "Booking Confirmed - Duemet";
         String html = "<h2>Hello " + customerName + "!</h2>"
                 + "<p>Your booking for <strong>" + serviceName + "</strong> at <strong>"
@@ -70,6 +79,10 @@ public class MailService {
 
     public void sendBookingStatusEmail(
             String email, String customerName, String serviceName, String timeStr, String status) {
+        customerName = e(customerName);
+        serviceName = e(serviceName);
+        timeStr = e(timeStr);
+        status = e(status);
         String subject = "Booking Status Update - Duemet";
         String html = "<h2>Hello " + customerName + "!</h2>"
                 + "<p>Your booking for <strong>" + serviceName + "</strong> on " + timeStr
@@ -79,15 +92,20 @@ public class MailService {
 
     public void sendPackagePurchaseEmail(
             String email, String customerName, String packageName, double price, int sessions) {
+        customerName = e(customerName);
+        packageName = e(packageName);
         String subject = "Package Purchase Confirmed - Duemet";
         String html = "<h2>Package Purchased</h2>"
                 + "<p>Hello " + customerName + ", your package <strong>" + packageName + "</strong> is active.</p>"
-                + "<ul><li>Price: $" + price + "</li><li>Sessions: " + sessions + "</li></ul>";
+                + "<ul><li>Price: " + price + "</li><li>Sessions: " + sessions + "</li></ul>";
         sendEmail(email, subject, html);
     }
 
     public void sendStaffInviteEmail(
             String email, String displayName, String businessName, String branchName, String acceptUrl) {
+        displayName = e(displayName);
+        businessName = e(businessName);
+        branchName = e(branchName);
         String subject = "You're invited to join " + businessName + " on Duemet";
         String html = "<h2>Staff invitation</h2>"
                 + "<p>Hello " + displayName + ",</p>"
@@ -98,6 +116,15 @@ public class MailService {
                 + "color:#fff;background-color:#1a8a8a;border-radius:4px;text-decoration:none;\">Accept invitation</a></p>"
                 + "<p>This link expires in 7 days.</p>";
         sendEmail(email, subject, html);
+    }
+
+    public void sendAlreadyRegisteredEmail(String email) {
+        String html = "<h2>You already have an account</h2>"
+                + "<p>Someone (hopefully you) tried to sign up with this email address, but an account already exists.</p>"
+                + "<p><a href=\"" + frontendBaseUrl + "/auth/login\">Sign in</a> or "
+                + "<a href=\"" + frontendBaseUrl + "/auth/forgot-password\">reset your password</a>.</p>"
+                + "<p>If this wasn't you, you can ignore this email.</p>";
+        sendEmail(email, "You already have an account - Duemet", html);
     }
 
     public void sendLoginCodeEmail(String email, String code, int validMinutes) {
@@ -122,6 +149,10 @@ public class MailService {
 
     public void sendBookingCancelledEmail(
             String email, String customerName, String serviceName, String timeStr, String branchName) {
+        customerName = e(customerName);
+        serviceName = e(serviceName);
+        timeStr = e(timeStr);
+        branchName = e(branchName);
         String subject = "Booking Cancelled - Duemet";
         String html = "<h2>Hello " + customerName + "!</h2>"
                 + "<p>Your booking for <strong>" + serviceName + "</strong> at <strong>"

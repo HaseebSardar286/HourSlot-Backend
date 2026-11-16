@@ -85,6 +85,21 @@ public class MediaAssetService {
         return currentGalleryCsv(businessId);
     }
 
+    /** True only if the URL is currently in this business's own gallery. */
+    public boolean ownsGalleryUrl(Long businessId, String url) {
+        if (url == null || url.isBlank()) {
+            return false;
+        }
+        for (BusinessMedia link : businessMediaRepository.findWithAssetsByBusinessId(businessId)) {
+            if ("gallery".equals(link.getRole()) && link.getMediaAsset() != null
+                    && link.getMediaAsset().getDeletedAt() == null
+                    && url.equals(link.getMediaAsset().getUrl())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Transactional
     public String removeGalleryUrl(Long businessId, String url) {
         for (BusinessMedia link : businessMediaRepository.findWithAssetsByBusinessId(businessId)) {

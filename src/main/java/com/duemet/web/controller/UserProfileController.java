@@ -41,12 +41,15 @@ public class UserProfileController {
     @Autowired
     private PasswordEncoder passwordEncoder;
 
+    @Autowired
+    private com.duemet.identity.repository.AuthRefreshTokenRepository authRefreshTokenRepository;
+
     @Data
     public static class ProfileUpdateRequest {
         private String firstName;
         private String lastName;
         private String phoneNumber;
-        @Size(min = 6, message = "Password must be at least 6 characters")
+        @Size(min = 8, max = 72, message = "Password must be 8-72 characters")
         private String newPassword;
         private String currentPassword;
     }
@@ -80,6 +83,7 @@ public class UserProfileController {
             @RequestBody ProfileUpdateRequest request,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
         User user = userRepository.findById(userDetails.getId()).orElseThrow();
+        boolean passwordChanged = false;
 
         if (request.getFirstName() != null) {
             user.setFirstName(request.getFirstName().trim());
@@ -97,9 +101,14 @@ public class UserProfileController {
                         .body(new MessageResponse("Current password is incorrect."));
             }
             user.setPassword(passwordEncoder.encode(request.getNewPassword()));
+            passwordChanged = true;
         }
 
         userRepository.save(user);
+        if (passwordChanged) {
+            // Sign out every other device; the current access token simply expires shortly.
+            authRefreshTokenRepository.revokeAllForUser(user.getId());
+        }
         return ResponseEntity.ok(new MessageResponse("Profile updated successfully."));
     }
 

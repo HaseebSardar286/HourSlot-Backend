@@ -63,6 +63,8 @@ public class JwtUtils {
                 .subject(userPrincipal.getUsername())
                 .claim("userId", userPrincipal.getId())
                 .claim("tokenType", "refresh")
+                // Unique id: two tokens minted in the same second must never hash identically.
+                .id(java.util.UUID.randomUUID().toString())
                 .issuedAt(new Date())
                 .expiration(new Date(System.currentTimeMillis() + jwtRefreshExpirationMs))
                 .signWith(getSignKey())

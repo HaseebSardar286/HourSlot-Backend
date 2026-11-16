@@ -137,6 +137,8 @@ public class PaymentService {
                 .setMode(SessionCreateParams.Mode.PAYMENT)
                 .setSuccessUrl(successPath)
                 .setCancelUrl(frontendBaseUrl + "/profile/bookings?payment=cancelled")
+                // Stripe's minimum is 30 min; the webhook refunds anything that lands after the hold expires.
+                .setExpiresAt(java.time.Instant.now().plusSeconds(31 * 60).getEpochSecond())
                 .putMetadata("type", "BOOKING")
                 .putMetadata("bookingId", String.valueOf(bookingId))
                 .addLineItem(
@@ -204,6 +206,9 @@ public class PaymentService {
         return checkoutResponse(session.getUrl());
     }
 
+    // Transactional here (the proxied entry point): the @Transactional on the private/self-invoked
+    // helpers below was bypassed, so booking + payment row could be written partially.
+    @Transactional(rollbackFor = Exception.class)
     public void handleWebhook(String payload, String signatureHeader) throws Exception {
         if (!isWebhookConfigured()) {
             throw new IllegalStateException("Stripe webhook secret is not configured");
@@ -300,6 +305,33 @@ public class PaymentService {
             return;
         }
 
+        // Only act on money that was actually collected, for the amount/currency we asked for.
+        if (session != null) {
+            if (session.getPaymentStatus() != null && !"paid".equalsIgnoreCase(session.getPaymentStatus())) {
+                log.info("Session {} payment_status={}, not marking booking {} paid",
+                        session.getId(), session.getPaymentStatus(), bookingId);
+                return;
+            }
+            long expected = MoneyAmounts.toStripeUnitAmount(booking.getPrice(), booking.getCurrency());
+            boolean amountMismatch = session.getAmountTotal() != null && session.getAmountTotal() != expected;
+            boolean currencyMismatch = session.getCurrency() != null
+                    && !session.getCurrency().equalsIgnoreCase(MoneyAmounts.iso(booking.getCurrency()));
+            if (amountMismatch || currencyMismatch) {
+                log.error("Checkout mismatch for booking {}: paid {} {} expected {} {}", bookingId,
+                        session.getAmountTotal(), session.getCurrency(), expected, booking.getCurrency());
+                refundOrphanPayment(session, "amount_mismatch");
+                return;
+            }
+        }
+
+        // Late payment: the booking was cancelled/expired (slot may be re-booked). Never resurrect it.
+        if (booking.getStatus() == BookingStatus.CANCELLED) {
+            log.warn("Payment arrived for cancelled booking {}; refunding session {}", bookingId,
+                    session == null ? null : session.getId());
+            refundOrphanPayment(session, "booking_cancelled");
+            return;
+        }
+
         booking.setPaymentStatus("PAID");
         booking.setStatus(BookingStatus.CONFIRMED);
         booking.setPaymentMethod("ONLINE");
@@ -349,6 +381,59 @@ public class PaymentService {
                 );
             }
         });
+    }
+
+    /**
+     * Refund an online-paid booking that was cancelled. {@code keep} is retained (late-cancel fee);
+     * pass zero for a full refund. Never throws: a failed refund is logged loudly for manual follow-up
+     * so the cancellation itself is not blocked.
+     */
+    public void refundCancelledBooking(Long bookingId, java.math.BigDecimal keep) {
+        if (!isConfigured()) {
+            return;
+        }
+        try {
+            Optional<Payment> paid = paymentRepository.findSucceededByReference("BOOKING", bookingId);
+            if (paid.isEmpty() || paid.get().getProviderPaymentId() == null
+                    || !paid.get().getProviderPaymentId().startsWith("pi_")) {
+                return;
+            }
+            Payment payment = paid.get();
+            java.math.BigDecimal refundable = payment.getAmount()
+                    .subtract(keep == null ? java.math.BigDecimal.ZERO : keep);
+            if (refundable.signum() <= 0) {
+                return;
+            }
+            long cents = MoneyAmounts.toStripeUnitAmount(refundable.doubleValue(), payment.getCurrency());
+            com.stripe.model.Refund.create(com.stripe.param.RefundCreateParams.builder()
+                    .setPaymentIntent(payment.getProviderPaymentId())
+                    .setAmount(cents)
+                    .putMetadata("bookingId", String.valueOf(bookingId))
+                    .putMetadata("reason", "booking_cancelled")
+                    .build());
+            log.info("Refunded {} for cancelled booking {}", refundable, bookingId);
+        } catch (Exception e) {
+            log.error("REFUND FAILED for cancelled booking {} — manual refund required: {}", bookingId, e.getMessage());
+        }
+    }
+
+    /** Refund a charge that cannot be fulfilled (late payment, amount mismatch). */
+    private void refundOrphanPayment(Session session, String reason) {
+        if (session == null || session.getPaymentIntent() == null) {
+            log.error("Cannot auto-refund: no payment intent on session; manual refund required");
+            return;
+        }
+        try {
+            com.stripe.model.Refund.create(com.stripe.param.RefundCreateParams.builder()
+                    .setPaymentIntent(session.getPaymentIntent())
+                    .putMetadata("reason", reason)
+                    .build());
+            log.info("Auto-refunded payment intent {} ({})", session.getPaymentIntent(), reason);
+        } catch (StripeException e) {
+            log.error("Auto-refund FAILED for payment intent {} ({}): {}",
+                    session.getPaymentIntent(), reason, e.getMessage());
+            throw new IllegalStateException("Auto-refund failed; retry via webhook redelivery", e);
+        }
     }
 
     private void activatePurchasedPackage(Long packageId, Long customerId, Session session) {
@@ -448,7 +533,8 @@ public class PaymentService {
                     .providerRefundId(providerRefundId)
                     .status("SUCCEEDED")
                     .build());
-            payment.setStatus("REFUNDED");
+            boolean partial = payment.getAmount() != null && refundAmount.compareTo(payment.getAmount()) < 0;
+            payment.setStatus(partial ? "PARTIALLY_REFUNDED" : "REFUNDED");
             paymentRepository.save(payment);
             log.info("Recorded refund for payment id={}", payment.getId());
         }, () -> log.warn("No payment found for Stripe paymentIntent={}", paymentIntentId));

@@ -75,6 +75,12 @@ public class AuthController {
 
     private static final Logger log = LogManager.getLogger(AuthController.class);
 
+    @org.springframework.beans.factory.annotation.Value("${app.security.jwt.refresh-expiration-ms:604800000}")
+    private long refreshExpirationMs;
+
+    @Autowired
+    private com.duemet.identity.security.LoginAttemptTracker loginAttemptTracker;
+
     @Autowired
     private AuthCookies authCookies;
 
@@ -153,16 +159,26 @@ public class AuthController {
         @NotBlank
         private String token;
         @NotBlank
-        @Size(min = 6)
+        @Size(min = 8, max = 72, message = "Password must be 8-72 characters")
         private String newPassword;
     }
 
     @PostMapping("/login")
     public ResponseEntity<?> authenticateUser(
             @Valid @RequestBody LoginRequest loginRequest, HttpServletResponse httpResponse) {
-        log.info("Login request initiated for user: {}", loginRequest.getEmail());
-        Authentication authentication = authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(loginRequest.getEmail(), loginRequest.getPassword()));
+        if (loginAttemptTracker.isLocked(loginRequest.getEmail())) {
+            return ResponseEntity.status(429).body(new MessageResponse(
+                    "Too many failed sign-in attempts. Try again in a few minutes or reset your password."));
+        }
+        Authentication authentication;
+        try {
+            authentication = authenticationManager.authenticate(
+                    new UsernamePasswordAuthenticationToken(loginRequest.getEmail(), loginRequest.getPassword()));
+        } catch (org.springframework.security.core.AuthenticationException e) {
+            loginAttemptTracker.recordFailure(loginRequest.getEmail());
+            throw e;
+        }
+        loginAttemptTracker.recordSuccess(loginRequest.getEmail());
 
         SecurityContextHolder.getContext().setAuthentication(authentication);
         String jwt = jwtUtils.generateAccessToken(authentication);
@@ -252,9 +268,10 @@ public class AuthController {
             MultipartFile governmentId,
             MultipartFile tradeLicense) {
         if (userRepository.existsByEmail(signUpRequest.getEmail())) {
-            return ResponseEntity
-                    .badRequest()
-                    .body(new MessageResponse("Error: Email is already in use!"));
+            // Same response as a real signup so this endpoint can't be used to discover registered emails;
+            // the real owner is told by email instead.
+            mailService.sendAlreadyRegisteredEmail(signUpRequest.getEmail());
+            return ResponseEntity.ok(new MessageResponse("User registered successfully!"));
         }
 
         final String accountType;
@@ -264,6 +281,12 @@ public class AuthController {
             return ResponseEntity.badRequest().body(new MessageResponse(ex.getMessage()));
         }
         UserRole userRole = "BUSINESS".equals(accountType) ? UserRole.BUSINESS_OWNER : UserRole.CUSTOMER;
+
+        // Check the feature flag BEFORE saving anything, so a rejected signup leaves no orphan user.
+        if ("INDIVIDUAL".equals(accountType) && !featureFlagService.isEnabled("individual_providers")) {
+            return ResponseEntity.status(403).body(new MessageResponse(
+                    "Individual provider registration is not currently available."));
+        }
 
         User user = User.builder()
                 .email(signUpRequest.getEmail())
@@ -288,10 +311,6 @@ public class AuthController {
         }
 
         if ("INDIVIDUAL".equals(accountType)) {
-            if (!featureFlagService.isEnabled("individual_providers")) {
-                return ResponseEntity.status(403).body(new MessageResponse(
-                        "Individual provider registration is not currently available."));
-            }
             String displayName = blankToNull(signUpRequest.getDisplayName());
             if (displayName == null) {
                 displayName = ((savedUser.getFirstName() == null ? "" : savedUser.getFirstName()) + " "
@@ -516,7 +535,7 @@ public class AuthController {
         private String firstName;
         private String lastName;
         @NotBlank
-        @Size(min = 6, max = 40)
+        @Size(min = 8, max = 72, message = "Password must be 8-72 characters")
         private String password;
         private String phoneNumber;
     }
@@ -552,12 +571,24 @@ public class AuthController {
 
         Optional<AuthRefreshToken> stored = authRefreshTokenRepository
                 .findByTokenHash(TokenHashes.sha256(requestRefreshToken));
+        if (stored.isPresent() && !stored.get().isActive() && stored.get().getRevokedAt() != null
+                && stored.get().getRevokedAt().isBefore(LocalDateTime.now().minusSeconds(30))
+                && stored.get().getUser() != null) {
+            // A rotated-out token was replayed after the grace window (parallel tabs refresh within it):
+            // treat as theft and sign the user out everywhere.
+            log.warn("Refresh token reuse detected for userId={}; revoking all sessions", stored.get().getUser().getId());
+            authRefreshTokenRepository.revokeAllForUser(stored.get().getUser().getId());
+        }
         if (stored.isEmpty() || !stored.get().isActive()) {
             return ResponseEntity.badRequest().body(new MessageResponse("Refresh token is expired or invalid!"));
         }
 
         String username = jwtUtils.getUsernameFromJwtToken(requestRefreshToken);
         UserDetails userDetails = userDetailsService.loadUserByUsername(username);
+        if (!userDetails.isEnabled() || !userDetails.isAccountNonLocked()) {
+            authRefreshTokenRepository.revokeAllForUser(((CustomUserDetails) userDetails).getId());
+            return ResponseEntity.status(403).body(new MessageResponse("This account is not active."));
+        }
 
         UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(userDetails,
                 null, userDetails.getAuthorities());
@@ -635,7 +666,7 @@ public class AuthController {
         authRefreshTokenRepository.save(AuthRefreshToken.builder()
                 .user(user)
                 .tokenHash(TokenHashes.sha256(refreshToken))
-                .expiresAt(LocalDateTime.now().plusDays(7))
+                .expiresAt(LocalDateTime.now().plus(java.time.Duration.ofMillis(refreshExpirationMs)))
                 .build());
     }
 }

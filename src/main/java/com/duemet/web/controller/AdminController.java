@@ -80,6 +80,9 @@ public class AdminController {
     private RbacService rbacService;
 
     @Autowired
+    private com.duemet.identity.repository.AuthRefreshTokenRepository authRefreshTokenRepository;
+
+    @Autowired
     private VerificationDocumentService verificationDocumentService;
 
     @Autowired
@@ -302,6 +305,16 @@ public class AdminController {
         return ResponseEntity.ok(user);
     }
 
+    /** Admins may not disable/delete themselves or another super admin. */
+    private void guardAdminTarget(User target, CustomUserDetails admin) {
+        if (target.getId().equals(admin.getId())) {
+            throw new org.springframework.security.access.AccessDeniedException("You cannot modify your own account here.");
+        }
+        if (rbacService.resolveAppRole(target.getId()) == com.duemet.identity.model.UserRole.SUPER_ADMIN) {
+            throw new org.springframework.security.access.AccessDeniedException("Super admin accounts cannot be modified here.");
+        }
+    }
+
     @PutMapping("/users/{id}/status")
     public ResponseEntity<User> toggleUserStatus(
             @PathVariable Long id, 
@@ -311,8 +324,12 @@ public class AdminController {
         User user = userRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("User not found with id: " + id));
 
+        guardAdminTarget(user, adminDetails);
         user.setActive(active);
         userRepository.save(user);
+        if (!active) {
+            authRefreshTokenRepository.revokeAllForUser(user.getId());
+        }
 
         logAction(adminDetails.getId(), "TOGGLE_USER_STATUS", "User", user.getId(), 
                 "Set active status of " + user.getEmail() + " to " + active, request.getRemoteAddr());
@@ -328,10 +345,11 @@ public class AdminController {
         User user = userRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("User not found with id: " + id));
 
-        // Delete customer profile if exists
-        customerProfileRepository.findById(id).ifPresent(customerProfileRepository::delete);
-        
+        guardAdminTarget(user, adminDetails);
+        // Soft delete only (UserRepository.delete sets deleted_at); keep the customer profile
+        // and booking history intact so foreign keys and records of past bookings stay valid.
         userRepository.delete(user);
+        authRefreshTokenRepository.revokeAllForUser(user.getId());
 
         logAction(adminDetails.getId(), "DELETE_USER", "User", id, 
                 "Deleted user account: " + user.getEmail(), request.getRemoteAddr());

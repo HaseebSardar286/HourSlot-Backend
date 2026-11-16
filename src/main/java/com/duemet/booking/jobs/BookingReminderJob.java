@@ -9,7 +9,10 @@ import org.apache.logging.log4j.Logger;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import com.duemet.shared.util.BranchClock;
+import java.time.Duration;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 @Component
@@ -26,15 +29,28 @@ public class BookingReminderJob {
 
     @Scheduled(cron = "${duemet.reminders.cron:0 */15 * * * *}")
     public void sendReminders() {
-        LocalDateTime now = LocalDateTime.now();
-        remindWindow("REMINDER_24H", now.plusHours(23).plusMinutes(45), now.plusHours(24).plusMinutes(15),
+        remindWindow("REMINDER_24H", Duration.ofHours(23).plusMinutes(45), Duration.ofHours(24).plusMinutes(15),
                 "Appointment tomorrow", "You have a confirmed appointment within 24 hours.");
-        remindWindow("REMINDER_2H", now.plusHours(1).plusMinutes(45), now.plusHours(2).plusMinutes(15),
+        remindWindow("REMINDER_2H", Duration.ofHours(1).plusMinutes(45), Duration.ofHours(2).plusMinutes(15),
                 "Appointment soon", "Your appointment starts in about 2 hours.");
     }
 
-    private void remindWindow(String eventType, LocalDateTime from, LocalDateTime to, String title, String message) {
-        List<Booking> bookings = bookingRepository.findConfirmedBetween(from, to);
+    /**
+     * Bookings are stored as branch-local wall-clock time, so "now" must be evaluated per branch zone.
+     * Fetch a candidate range wide enough for any zone (+/-15h), then filter by each branch's own clock.
+     */
+    private void remindWindow(String eventType, Duration fromOffset, Duration toOffset, String title, String message) {
+        LocalDateTime serverNow = LocalDateTime.now();
+        List<Booking> candidates = bookingRepository.findConfirmedBetween(
+                serverNow.plus(fromOffset).minusHours(15), serverNow.plus(toOffset).plusHours(15));
+        List<Booking> bookings = new ArrayList<>();
+        for (Booking b : candidates) {
+            LocalDateTime branchNow = BranchClock.now(b.getBranch());
+            LocalDateTime t = b.getBookingTime();
+            if (t != null && !t.isBefore(branchNow.plus(fromOffset)) && t.isBefore(branchNow.plus(toOffset))) {
+                bookings.add(b);
+            }
+        }
         for (Booking booking : bookings) {
             User customer = booking.getCustomerUser();
             if (customer == null || customer.getId() == null) {

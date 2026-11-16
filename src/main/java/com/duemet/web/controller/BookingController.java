@@ -39,6 +39,9 @@ import java.util.List;
 public class BookingController {
 
     @Autowired
+    private com.duemet.organization.services.RbacService rbacServiceForCustomerCheck;
+
+    @Autowired
     private BookingService bookingService;
 
     @Autowired
@@ -123,6 +126,15 @@ public class BookingController {
                 return ResponseEntity.badRequest().body(new MessageResponse("Error: customerId is required for offline bookings."));
             }
             customerIdToUse = request.getCustomerId();
+            User target = userRepository.findById(customerIdToUse).orElse(null);
+            if (target != null) {
+                java.util.List<User> one = new java.util.ArrayList<>(java.util.List.of(target));
+                rbacServiceForCustomerCheck.attachAppRoles(one);
+            }
+            if (target == null || !"ACTIVE".equalsIgnoreCase(target.getStatus())
+                    || target.getRole() != UserRole.CUSTOMER) {
+                return ResponseEntity.badRequest().body(new MessageResponse("Error: customer not found."));
+            }
             // Owners and staff may only create offline bookings at their own business.
             Business ownBusiness = tenancyService.findBusinessForUser(user).orElse(null);
             Branch targetBranch = branchRepository.findById(request.getBranchId()).orElse(null);
@@ -134,7 +146,9 @@ public class BookingController {
         }
 
         try {
-            LocalDateTime bookingTime = LocalDateTime.parse(request.getBookingTime(), DateTimeFormatter.ISO_DATE_TIME);
+            Branch bookingBranch = branchRepository.findById(request.getBranchId()).orElse(null);
+            LocalDateTime bookingTime = com.duemet.shared.util.BranchClock.parseToBranchLocal(
+                    request.getBookingTime(), bookingBranch);
             Booking created = bookingService.createBooking(
                     customerIdToUse,
                     request.getBranchId(),
@@ -160,7 +174,8 @@ public class BookingController {
                             ? "Complete payment to confirm your appointment for " + booking.getBookingTime() + "."
                             : "Your appointment is confirmed for " + booking.getBookingTime() + "."
             );
-            if (customerUser != null && booking.getService() != null && booking.getBranch() != null) {
+            // Don't tell the customer "confirmed" while an online booking is still awaiting payment.
+            if (!awaitingOnline && customerUser != null && booking.getService() != null && booking.getBranch() != null) {
                 mailService.sendBookingCreatedEmail(
                         customerUser.getEmail(),
                         customerUser.getFirstName(),
@@ -180,7 +195,13 @@ public class BookingController {
             }
 
             return ResponseEntity.ok(booking);
-        } catch (Exception e) {
+        } catch (com.duemet.shared.exception.BookingConflictException
+                 | org.springframework.dao.DataAccessException e) {
+            // Let GlobalExceptionHandler map these (409 SLOT_UNAVAILABLE etc.) without leaking SQL text.
+            throw e;
+        } catch (java.time.format.DateTimeParseException e) {
+            return ResponseEntity.badRequest().body(new MessageResponse("Booking failed: invalid bookingTime."));
+        } catch (RuntimeException e) {
             return ResponseEntity.badRequest().body(new MessageResponse("Booking failed: " + e.getMessage()));
         }
     }
@@ -449,7 +470,9 @@ public class BookingController {
             @AuthenticationPrincipal CustomUserDetails userDetails) {
 
         try {
-            LocalDateTime newTime = LocalDateTime.parse(bookingTime, DateTimeFormatter.ISO_DATE_TIME);
+            Booking existing = bookingRepository.findByIdWithDetails(id).orElse(null);
+            LocalDateTime newTime = com.duemet.shared.util.BranchClock.parseToBranchLocal(
+                    bookingTime, existing == null ? null : existing.getBranch());
             Booking updated = bookingService.rescheduleBooking(
                     id,
                     newTime,
@@ -467,8 +490,19 @@ public class BookingController {
                     "Your appointment for " + serviceName + " has been rescheduled to " + newTime + "."
             );
 
+            // Tell the business too (previously only the customer was notified).
+            if (booking.resolvedBusiness() != null) {
+                tenancyService.findOwner(booking.resolvedBusiness()).ifPresent(owner ->
+                        notificationService.notify(owner, "Booking rescheduled",
+                                "A booking for " + serviceName + " was moved to " + newTime + "."));
+            }
             return ResponseEntity.ok(booking);
-        } catch (Exception e) {
+        } catch (com.duemet.shared.exception.BookingConflictException
+                 | org.springframework.dao.DataAccessException e) {
+            throw e;
+        } catch (java.time.format.DateTimeParseException e) {
+            return ResponseEntity.badRequest().body(new MessageResponse("Rescheduling failed: invalid bookingTime."));
+        } catch (RuntimeException e) {
             return ResponseEntity.badRequest().body(new MessageResponse("Rescheduling failed: " + e.getMessage()));
         }
     }

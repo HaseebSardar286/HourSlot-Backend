@@ -92,7 +92,12 @@ public class DiscoveryController {
             @RequestParam(required = false) String listingMode,
             @RequestParam(required = false) Boolean verified,
             @RequestParam(required = false) Long geoAreaId) {
-        return ResponseEntity.ok(findNearby(lat, lon, radius, q, serviceMode, listingMode, verified, geoAreaId));
+        if (!Double.isFinite(lat) || !Double.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+            return ResponseEntity.badRequest().body(java.util.Map.of("message", "Invalid coordinates."));
+        }
+        // Cap the search radius (metres) so one request cannot scan the whole table.
+        double boundedRadius = Double.isFinite(radius) ? Math.min(Math.max(radius, 100), 100_000) : 50_000;
+        return ResponseEntity.ok(findNearby(lat, lon, boundedRadius, q, serviceMode, listingMode, verified, geoAreaId));
     }
 
     @GetMapping("/search")

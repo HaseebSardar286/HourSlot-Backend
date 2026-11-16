@@ -78,7 +78,7 @@ public class SecurityConfig {
             .exceptionHandling(exception -> exception.authenticationEntryPoint(unauthorizedHandler))
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(auth -> auth
-                .requestMatchers("/api/auth/**", "/api/payments/webhook", "/error").permitAll()
+                .requestMatchers("/api/auth/**", "/api/payments/webhook", "/error", "/actuator/health/**").permitAll()
                 .requestMatchers("/api/business/profile-by-slug/**").permitAll()
                 .requestMatchers("/api/public/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/providers/**").permitAll()

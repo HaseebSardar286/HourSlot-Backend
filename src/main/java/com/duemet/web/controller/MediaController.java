@@ -51,7 +51,8 @@ public class MediaController {
             return ResponseEntity.badRequest().body(new MessageResponse("File is empty."));
         }
         String contentType = file.getContentType() != null ? file.getContentType() : "";
-        if (!com.duemet.media.services.ImageUploadValidator.isAllowed(contentType)) {
+        if (!com.duemet.media.services.ImageUploadValidator.isAllowed(contentType)
+                || !com.duemet.media.services.ImageUploadValidator.hasImageSignature(file.getBytes())) {
             return ResponseEntity.badRequest().body(new MessageResponse(
                     com.duemet.media.services.ImageUploadValidator.rejectionMessage()));
         }
@@ -97,10 +98,13 @@ public class MediaController {
         User user = userRepository.findById(userDetails.getId()).orElseThrow();
         Business business = tenancyService.findBusinessForUser(user)
                 .orElseThrow(() -> new RuntimeException("Business not found."));
-        if (objectStorageService.isConfigured() && url != null && url.startsWith("http")) {
-            objectStorageService.deleteByPublicUrl(url);
+        if (!mediaAssetService.ownsGalleryUrl(business.getId(), url)) {
+            return ResponseEntity.status(403).body(new MessageResponse("That image is not in your gallery."));
         }
         mediaAssetService.removeGalleryUrl(business.getId(), url);
+        if (objectStorageService.isConfigured() && url.startsWith("http")) {
+            objectStorageService.deleteByPublicUrl(url);
+        }
         return ResponseEntity.ok(new MessageResponse("Image removed from gallery."));
     }
 }

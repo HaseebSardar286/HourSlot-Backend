@@ -56,12 +56,31 @@ public class PushController {
         if (!webPushService.isEnabled()) {
             throw new IllegalStateException("Push notifications are not configured on this server.");
         }
-        if (!body.getEndpoint().startsWith("https://")) {
+        if (!isKnownPushService(body.getEndpoint())) {
             throw new IllegalArgumentException("Invalid push endpoint.");
         }
         subscriptions.upsert(userDetails.getId(), body.getEndpoint(), body.getKeys().getP256dh(),
                 body.getKeys().getAuth(), userAgent);
         return ResponseEntity.ok(Map.of("subscribed", true));
+    }
+
+    /** The server POSTs to this URL later, so only well-known browser push services are accepted (SSRF guard). */
+    private static boolean isKnownPushService(String endpoint) {
+        try {
+            java.net.URI uri = java.net.URI.create(endpoint);
+            String host = uri.getHost();
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || host == null || uri.getPort() > 0 && uri.getPort() != 443) {
+                return false;
+            }
+            host = host.toLowerCase(java.util.Locale.ROOT);
+            return host.equals("fcm.googleapis.com")
+                    || host.endsWith(".push.services.mozilla.com")
+                    || host.endsWith(".notify.windows.com")
+                    || host.endsWith(".push.apple.com")
+                    || host.equals("web.push.apple.com");
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     @DeleteMapping("/api/push/subscriptions")

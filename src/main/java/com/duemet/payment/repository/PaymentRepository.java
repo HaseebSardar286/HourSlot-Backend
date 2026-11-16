@@ -59,6 +59,13 @@ public class PaymentRepository {
                 jdbc.params().addValue("providerPaymentId", providerPaymentId), rows.payment);
     }
 
+    /** The successful payment (if any) for a given reference, e.g. ("BOOKING", bookingId). */
+    public Optional<Payment> findSucceededByReference(String referenceType, Long referenceId) {
+        return jdbc.findOne(SELECT + " WHERE reference_type = :t AND reference_id = :id AND status = 'SUCCEEDED' "
+                        + "ORDER BY id DESC LIMIT 1",
+                jdbc.params().addValue("t", referenceType).addValue("id", referenceId), rows.payment);
+    }
+
     public List<Payment> findByBusinessId(Long businessId) {
         return jdbc.findList(SELECT + """
                  WHERE business_id = :businessId

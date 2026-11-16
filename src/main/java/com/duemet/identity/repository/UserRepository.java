@@ -49,6 +49,19 @@ public class UserRepository {
         return jdbc.findList(SELECT + " WHERE deleted_at IS NULL ORDER BY id", jdbc.params(), rows.user);
     }
 
+    /** Users who have at least one booking with the given business (tenant-scoped customer list). */
+    public List<User> findCustomersOfBusiness(Long businessId) {
+        return jdbc.findList("""
+                SELECT id, email, password_hash, phone_number, status, email_verified_at, locale, timezone,
+                       last_login_at, first_name, last_name, provider_intent, created_at, updated_at, deleted_at
+                FROM users
+                WHERE deleted_at IS NULL
+                  AND id IN (SELECT customer_user_id FROM bookings
+                             WHERE business_id = :businessId AND deleted_at IS NULL)
+                ORDER BY id
+                """, jdbc.params().addValue("businessId", businessId), rows.user);
+    }
+
     public long count() {
         return jdbc.count("SELECT COUNT(*) FROM users WHERE deleted_at IS NULL", jdbc.params());
     }

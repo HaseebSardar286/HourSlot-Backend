@@ -70,6 +70,10 @@ public class BookingService {
     private BusinessRepository businessRepository;
 
     @Autowired
+    @org.springframework.context.annotation.Lazy
+    private com.duemet.payment.services.PaymentService paymentService;
+
+    @Autowired
     private ServiceRepository serviceRepository;
 
     @Autowired
@@ -194,6 +198,15 @@ public class BookingService {
         com.duemet.catalog.model.Service service = serviceRepository.findById(serviceId)
                 .orElseThrow(() -> new RuntimeException("com.duemet.catalog.model.Service not found."));
 
+        // Tenant guard: the service must belong to the same business as the branch.
+        if (service.getBusiness() == null || service.getBusiness().getId() == null
+                || !service.getBusiness().getId().equals(business.getId())) {
+            throw new RuntimeException("This service is not offered at the selected branch.");
+        }
+        if (!service.isActive()) {
+            throw new RuntimeException("This service is no longer available.");
+        }
+
         if (!allowQuoteService && (service.isRequiresQuote() || "QUOTE".equalsIgnoreCase(service.getPricingType()))) {
             throw new RuntimeException("This service requires a quote and cannot be booked on a fixed slot yet.");
         }
@@ -214,6 +227,9 @@ public class BookingService {
                     .orElseThrow(() -> new RuntimeException("Staff not found."));
             if (!staff.getBranch().getId().equals(branchId)) {
                 throw new RuntimeException("Staff does not belong to the selected branch.");
+            }
+            if (!staff.isActive()) {
+                throw new RuntimeException("The selected staff member is not available.");
             }
         }
 
@@ -243,7 +259,7 @@ public class BookingService {
                                           Long customerPackageId, String preferredPaymentMethod,
                                           VisitRequest visit) {
         LocalDateTime endTime = bookingTime.plusMinutes(service.getDurationMinutes());
-        requireFuture(bookingTime);
+        requireFuture(bookingTime, branch);
         String paymentMethod = normalizePaymentMethod(preferredPaymentMethod);
         bookingPolicyService.requirePrepaymentIfNeeded(customer.getId(), branch.getBusiness().getId(),
                 customerPackageId != null ? "PACKAGE" : paymentMethod);
@@ -266,6 +282,10 @@ public class BookingService {
         BigDecimal urgentFee = urgent ? urgentFee(service, quote.getTotalPrice()) : BigDecimal.ZERO;
         BigDecimal finalPrice = quote.getTotalPrice().add(urgentFee);
 
+        if ("ONLINE".equals(paymentMethod) && !paymentService.isConfigured()) {
+            // Never hold a slot for a payment that cannot be taken.
+            throw new IllegalArgumentException("Online payment is currently unavailable. Please pay at the venue.");
+        }
         String paymentStatus = "UNPAID";
         CustomerPackage customerPackage = null;
         BookingStatus initialStatus = "ONLINE".equals(paymentMethod)
@@ -443,8 +463,8 @@ public class BookingService {
                 .orElse(0);
     }
 
-    private static void requireFuture(LocalDateTime start) {
-        if (!start.isAfter(LocalDateTime.now())) {
+    private static void requireFuture(LocalDateTime start, Branch branch) {
+        if (!start.isAfter(com.duemet.shared.util.BranchClock.now(branch))) {
             throw new IllegalArgumentException("The selected time is in the past. Please choose a future slot.");
         }
     }
@@ -503,6 +523,10 @@ public class BookingService {
             throw new RuntimeException("The selected date/time is outside working hours (Closed).");
         }
 
+        // Bookings must not cross midnight: the working-hours check below compares time-of-day only.
+        if (!endTime.toLocalDate().equals(bookingTime.toLocalDate())) {
+            throw new RuntimeException("The selected slot runs past midnight; please choose an earlier time.");
+        }
         LocalTime startLocal = bookingTime.toLocalTime();
         LocalTime endLocal = endTime.toLocalTime();
 
@@ -593,7 +617,7 @@ public class BookingService {
 
     @Transactional
     public Booking rescheduleBooking(Long bookingId, LocalDateTime newTime, UserRole role, Long userId) {
-        log.info("Reschedule requested bookingId={} newTime={} role={} userId={}", bookingId, role, userId, newTime);
+        log.info("Reschedule requested bookingId={} newTime={} role={} userId={}", bookingId, newTime, role, userId);
         Booking booking = bookingRepository.findByIdWithDetails(bookingId)
                 .orElseThrow(() -> new RuntimeException("Booking not found."));
 
@@ -625,7 +649,19 @@ public class BookingService {
         if (previous != BookingStatus.PENDING && previous != BookingStatus.CONFIRMED) {
             throw new IllegalStateException("Only pending or confirmed bookings can be rescheduled.");
         }
-        requireFuture(newTime);
+        requireFuture(newTime, branch);
+        if (role == UserRole.CUSTOMER) {
+            bookingPolicyService.requireCustomerRescheduleAllowed(booking);
+        }
+        Business partialBusiness = booking.resolvedBusiness();
+        // The mapped business is a stub (id only); reload it to read the real status.
+        Business liveBusiness = partialBusiness == null || partialBusiness.getId() == null
+                ? partialBusiness
+                : businessRepository.findById(partialBusiness.getId()).orElse(partialBusiness);
+        if (liveBusiness != null && (liveBusiness.getStatus() != BusinessStatus.APPROVED
+                || !"PUBLISHED".equalsIgnoreCase(liveBusiness.getPublishStatus()))) {
+            throw new IllegalStateException("This business is not currently accepting bookings.");
+        }
 
         LocalDateTime endTime = newTime.plusMinutes(service.getDurationMinutes());
         if (staff == null) {

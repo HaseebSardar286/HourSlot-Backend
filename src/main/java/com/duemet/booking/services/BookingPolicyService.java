@@ -55,6 +55,10 @@ public class BookingPolicyService {
     @org.springframework.beans.factory.annotation.Autowired
     private com.duemet.marketing.PromoCodeService promoCodeService;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    @org.springframework.context.annotation.Lazy
+    private com.duemet.payment.services.PaymentService paymentService;
+
     public BookingPolicyService(BookingRepository bookingRepository,
                                 BusinessPolicyRepository policyRepository,
                                 BookingIncidentRepository incidentRepository,
@@ -98,6 +102,7 @@ public class BookingPolicyService {
         boolean late = isLate(policy, hours);
         BigDecimal fee = late ? fee(booking, policy.lateCancelFeePercent()) : BigDecimal.ZERO;
         applyCancel(booking, customer, late ? "CUSTOMER_LATE_CANCEL" : "CUSTOMER_CANCEL");
+        refundIfPaid(booking, fee);
         incidentRepository.record(booking.getId(), businessId(booking), customerId(booking),
                 late ? BookingIncidentRepository.CUSTOMER_LATE_CANCEL : BookingIncidentRepository.CUSTOMER_CANCEL,
                 BigDecimal.valueOf(hours).setScale(2, RoundingMode.HALF_UP), fee, reason, customer.getId());
@@ -109,6 +114,7 @@ public class BookingPolicyService {
     public void cancelByProvider(Booking booking, User actor, String reason) {
         requireCancellable(booking);
         applyCancel(booking, actor, "PROVIDER_CANCEL");
+        refundIfPaid(booking, BigDecimal.ZERO);
         incidentRepository.record(booking.getId(), businessId(booking), customerId(booking),
                 BookingIncidentRepository.PROVIDER_CANCEL,
                 BigDecimal.valueOf(hoursBefore(booking)).setScale(2, RoundingMode.HALF_UP),
@@ -150,6 +156,21 @@ public class BookingPolicyService {
         if (incidentRepository.countNoShows(customerId, businessId) >= policy.prepayAfterNoShows()) {
             throw new IllegalArgumentException(
                     "Because of earlier missed appointments, this provider asks you to pay online when booking.");
+        }
+    }
+
+    private void refundIfPaid(Booking booking, BigDecimal keep) {
+        if (paymentService != null && booking.getPaymentStatus() != null
+                && booking.getPaymentStatus().toUpperCase().startsWith("PAID")) {
+            paymentService.refundCancelledBooking(booking.getId(), keep);
+        }
+    }
+
+    /** Customers cannot reschedule inside the business's free-change window; the provider can always do so. */
+    public void requireCustomerRescheduleAllowed(Booking booking) {
+        BusinessPolicy policy = policyRepository.find(businessId(booking));
+        if (isLate(policy, hoursBefore(booking))) {
+            throw new IllegalStateException("This booking can no longer be rescheduled online; please contact the business.");
         }
     }
 

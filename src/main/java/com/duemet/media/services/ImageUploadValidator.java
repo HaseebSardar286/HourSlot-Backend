@@ -31,6 +31,18 @@ public final class ImageUploadValidator {
         return ALLOWED.contains(normalized);
     }
 
+    /** Verify the bytes really are JPEG/PNG/WebP; the client-supplied Content-Type is not trusted. */
+    public static boolean hasImageSignature(byte[] b) {
+        if (b == null || b.length < 12) {
+            return false;
+        }
+        boolean jpeg = (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xD8 && (b[2] & 0xFF) == 0xFF;
+        boolean png = (b[0] & 0xFF) == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G';
+        boolean webp = b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F'
+                && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P';
+        return jpeg || png || webp;
+    }
+
     public static String extensionFor(String contentType) {
         if (contentType == null) {
             return ".jpg";

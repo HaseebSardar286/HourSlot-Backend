@@ -75,11 +75,38 @@ public class AvailabilityController {
         Service service = serviceRepository.findById(serviceId)
                 .orElseThrow(() -> new RuntimeException("Service not found."));
 
-        LocalDate localDate = LocalDate.parse(date);
+        // Only expose slots for a live listing, and only for a service that belongs to that branch's business.
+        Long branchBusinessId = branch.getBusiness() == null ? null : branch.getBusiness().getId();
+        if (branchBusinessId == null || service.getBusiness() == null
+                || !branchBusinessId.equals(service.getBusiness().getId()) || !service.isActive()) {
+            return ResponseEntity.ok(Collections.emptyList());
+        }
+        com.duemet.organization.model.Business business = businessRepository.findById(branchBusinessId).orElse(null);
+        if (business == null
+                || business.getStatus() != com.duemet.organization.model.BusinessStatus.APPROVED
+                || !"PUBLISHED".equalsIgnoreCase(business.getPublishStatus())) {
+            return ResponseEntity.ok(Collections.emptyList());
+        }
+
+        LocalDate localDate;
+        try {
+            localDate = LocalDate.parse(date);
+        } catch (java.time.format.DateTimeParseException e) {
+            return ResponseEntity.badRequest().body("Error: date must be yyyy-MM-dd.");
+        }
+        LocalDate branchToday = com.duemet.shared.util.BranchClock.now(branch).toLocalDate();
+        if (localDate.isBefore(branchToday) || localDate.isAfter(branchToday.plusDays(365))) {
+            return ResponseEntity.ok(Collections.emptyList());
+        }
         int dayOfWeek = localDate.getDayOfWeek().getValue();
 
         if (scheduleService.isHoliday(branch, null, localDate)) {
             return ResponseEntity.ok(Collections.emptyList());
+        }
+
+        if (service.isGroupService()) {
+            return ResponseEntity.ok(dropPastSlots(
+                    generateBranchSlots(branch, service, localDate, dayOfWeek), localDate, branch));
         }
 
         List<Staff> targetStaff = new ArrayList<>();
@@ -95,8 +122,14 @@ public class AvailabilityController {
                             && m.getStaff().getBranch() != null
                             && branchId.equals(m.getStaff().getBranch().getId()))
                     .collect(Collectors.toList());
+            if (!staff.isActive()) {
+                return ResponseEntity.ok(Collections.emptyList());
+            }
             if (mapping.isPresent() || anyMappings.isEmpty()) {
                 targetStaff.add(staff);
+            } else {
+                // This specialist doesn't perform the service: show nothing rather than branch-wide slots.
+                return ResponseEntity.ok(Collections.emptyList());
             }
         } else {
             List<StaffService> mappings = staffServiceRepository.findByService(service);
@@ -107,12 +140,16 @@ public class AvailabilityController {
                 }
             }
             if (targetStaff.isEmpty()) {
-                targetStaff.addAll(staffRepository.findByBranch(branch));
+                staffRepository.findByBranch(branch).stream()
+                        .filter(Staff::isActive)
+                        .forEach(targetStaff::add);
             }
+            targetStaff.removeIf(s -> !s.isActive());
         }
 
         if (targetStaff.isEmpty()) {
-            return ResponseEntity.ok(generateBranchSlots(branch, service, localDate, dayOfWeek));
+            return ResponseEntity.ok(dropPastSlots(
+                    generateBranchSlots(branch, service, localDate, dayOfWeek), localDate, branch));
         }
 
         Map<String, PricingService.PricedSlot> uniqueSlots = new TreeMap<>();
@@ -145,7 +182,23 @@ public class AvailabilityController {
             }
         }
 
-        return ResponseEntity.ok(new ArrayList<>(uniqueSlots.values()));
+        return ResponseEntity.ok(dropPastSlots(new ArrayList<>(uniqueSlots.values()), localDate, branch));
+    }
+
+    /** Remove slots whose start time has already passed today (HH:mm in the server zone). */
+    private List<PricingService.PricedSlot> dropPastSlots(List<PricingService.PricedSlot> slots, LocalDate date, Branch branch) {
+        LocalDateTime branchNow = com.duemet.shared.util.BranchClock.now(branch);
+        if (!date.equals(branchNow.toLocalDate())) {
+            return slots;
+        }
+        LocalTime now = branchNow.toLocalTime();
+        return slots.stream().filter(s -> {
+            try {
+                return LocalTime.parse(s.getStartTime()).isAfter(now);
+            } catch (RuntimeException e) {
+                return true;
+            }
+        }).collect(Collectors.toList());
     }
 
     private List<PricingService.PricedSlot> generateBranchSlots(Branch branch, Service service, LocalDate localDate, int dayOfWeek) {
@@ -262,16 +315,25 @@ public class AvailabilityController {
                 continue;
             }
 
-            boolean overlapsBooking = false;
+            // Same rule as BookingService.validateSlot: a named staff member is exclusive; an unassigned
+            // (branch-wide / group) slot is open until max-concurrent overlapping bookings are reached.
+            int overlapCount = 0;
             for (Booking booking : bookings) {
+                if (staff == null && booking.getService() != null && service.getId() != null
+                        && !service.getId().equals(booking.getService().getId()) && !service.isGroupService()) {
+                    continue;
+                }
                 LocalTime bookingStart = booking.getBookingTime().toLocalTime();
                 LocalTime bookingEndWithBuffer = booking.getEndTime().toLocalTime().plusMinutes(occupancyBuffer);
                 LocalTime slotEndWithBuffer = slotEnd.plusMinutes(occupancyBuffer);
                 if (slotStart.isBefore(bookingEndWithBuffer) && slotEndWithBuffer.isAfter(bookingStart)) {
-                    overlapsBooking = true;
-                    break;
+                    overlapCount++;
                 }
             }
+            int maxConcurrent = staff != null ? 1
+                    : (service.getMaxConcurrent() > 0 ? service.getMaxConcurrent()
+                    : (service.getCapacity() > 0 ? service.getCapacity() : 1));
+            boolean overlapsBooking = overlapCount >= maxConcurrent;
 
             LocalDateTime startAt = localDate.atTime(slotStart);
             LocalDateTime endAt = localDate.atTime(slotEnd);

@@ -91,7 +91,8 @@ public class EmailLoginCodeService {
     }
 
     /** Check the code and return the signed-in user, creating a customer account for a new email. */
-    @Transactional
+    // noRollbackFor: the failed-attempt counter and consume() must persist even though we throw.
+    @Transactional(noRollbackFor = IllegalArgumentException.class)
     public User verify(String rawEmail, String rawCode) {
         String email = normalize(rawEmail);
         String code = rawCode == null ? "" : rawCode.replaceAll("\\s", "");

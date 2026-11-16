@@ -21,8 +21,7 @@ public class BookingStatusRules {
             case CONFIRMED -> next == BookingStatus.IN_PROGRESS
                     || next == BookingStatus.COMPLETED
                     || next == BookingStatus.CANCELLED
-                    || next == BookingStatus.NO_SHOW
-                    || next == BookingStatus.RESCHEDULED;
+                    || next == BookingStatus.NO_SHOW;
             case IN_PROGRESS -> next == BookingStatus.COMPLETED
                     || next == BookingStatus.CANCELLED
                     || next == BookingStatus.NO_SHOW;
