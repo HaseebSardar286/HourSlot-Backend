@@ -85,11 +85,15 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.GET, "/api/discover/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/communities", "/api/communities/**").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/community/posts/**").permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/community/feed", "/api/community/feed/**", "/api/community/mentions").permitAll()
                 .requestMatchers(HttpMethod.GET, "/api/reviews/business/**").permitAll()
                 // KYC documents are private — served only via authenticated .../verification-documents/{id}/file
                 .requestMatchers("/uploads/verification/**").denyAll()
+                // Payment screenshots are private — served only via authenticated .../payment-records/{id}/proof
+                .requestMatchers("/uploads/payment-proofs/**").denyAll()
                 .requestMatchers("/uploads/**").permitAll()
-                .requestMatchers("/api/customer/**").hasRole("CUSTOMER")
+                // Owners use these too, for their own bookings in "Customer mode".
+                .requestMatchers("/api/customer/**").hasAnyRole("CUSTOMER", "BUSINESS_OWNER")
                 .requestMatchers("/api/business/**").hasAnyRole("BUSINESS_OWNER", "BUSINESS_STAFF")
                 .requestMatchers("/api/admin/**").hasRole("SUPER_ADMIN")
                 .anyRequest().authenticated()

@@ -31,10 +31,16 @@ class ControllerAuthorizationGuardTest {
             "UserProfileController", "NotificationController", "CustomerAddressController",
             "CustomerMediaController", "ProviderWorkspaceController", "ProviderOpsController",
             "ProviderController", "JobController", "ServiceRequestController", "CommunityController",
+            // Feed reads are public; every write requires a signed-in user and authorship is checked in CommunityFeedService.
+            "CommunityFeedController",
             // Mixed controllers whose only unannotated endpoints are public GETs (/api/public/**, reviews) or the
             // Stripe webhook, which authenticates by signature rather than by session.
             "CategoryController", "GrowthToolsController", "PaymentController",
-            "ProviderToolsController", "PushController", "ReviewController");
+            "ProviderToolsController", "PushController", "ReviewController",
+            // Walk-in self sign-up and reminder replies: public, access by unguessable token only.
+            "PublicFrontDeskController",
+            // Safepay webhook: public, authenticated by the HMAC-SHA512 X-SFPY-SIGNATURE header.
+            "SafepayWebhookController");
 
     @Test
     void everyControllerHasAnExplicitAccessDecision() throws Exception {

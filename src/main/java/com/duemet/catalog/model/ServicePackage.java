@@ -30,7 +30,7 @@ public class ServicePackage {
     private double price;
 
     @Builder.Default
-    private String currency = "USD";
+    private String currency = "PKR";
 
     @NotNull
     @Min(1)

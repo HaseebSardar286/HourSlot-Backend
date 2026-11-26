@@ -56,6 +56,19 @@ public class AdminController {
     private static final Logger log = LogManager.getLogger(AdminController.class);
 
     @Autowired
+    private com.duemet.organization.services.VerificationStorageMigration verificationStorageMigration;
+
+    /** One-off: move existing identity documents from the public bucket to the private one. */
+    @org.springframework.web.bind.annotation.PostMapping("/maintenance/verification-docs-to-private")
+    public ResponseEntity<?> migrateVerificationDocs() {
+        try {
+            return ResponseEntity.ok(verificationStorageMigration.run());
+        } catch (IllegalStateException e) {
+            return ResponseEntity.badRequest().body(java.util.Map.of("message", e.getMessage()));
+        }
+    }
+
+    @Autowired
     private UserRepository userRepository;
 
     @Autowired
@@ -84,6 +97,9 @@ public class AdminController {
 
     @Autowired
     private VerificationDocumentService verificationDocumentService;
+
+    @Autowired
+    private com.duemet.organization.services.ListingVerificationSync listingVerificationSync;
 
     @Autowired
     private BusinessVerificationDocumentRepository businessVerificationDocumentRepository;
@@ -507,9 +523,24 @@ public class AdminController {
                 "BusinessVerificationDocument", document.getId(),
                 document.getDocumentType() + " for business " + business.getId(),
                 request.getRemoteAddr());
+        // Tier 1 complete → listed; Tier 2 complete → verified badge (see ListingVerificationSync).
+        Map<String, Object> listing = listingVerificationSync.sync(business, document.getId(), document.getDocumentType(), approve);
+        @SuppressWarnings("unchecked")
+        List<String> changes = (List<String>) listing.get("changes");
+        if (!changes.isEmpty()) {
+            logAction(adminDetails.getId(), "LISTING_AUTO_" + String.join("_", changes), "Business", business.getId(),
+                    "After " + document.getDocumentType() + " review: " + changes, request.getRemoteAddr());
+        }
+        String message = approve ? "Document approved." : "Document rejected.";
+        if (changes.contains("PUBLISHED")) message += " Tier 1 complete: the listing is now live in search.";
+        else if (changes.contains("LISTING_APPROVED")) message += " Tier 1 complete: listing approved; it goes live once the owner finishes setup.";
+        if (changes.contains("UNLISTED")) message += " The listing was removed from search until a new document is approved.";
+        if (changes.contains("BADGE_GRANTED")) message += " Tier 2 complete: verified badge added.";
+        if (changes.contains("BADGE_REMOVED")) message += " Verified badge removed.";
         return ResponseEntity.ok(Map.of(
-                "message", approve ? "Document approved." : "Document rejected.",
-                "readiness", verificationDocumentService.readiness(business)
+                "message", message,
+                "readiness", verificationDocumentService.readiness(business),
+                "listing", listing
         ));
     }
 
@@ -603,7 +634,7 @@ public class AdminController {
             HttpServletRequest request) {
         boolean registrationOpen = Boolean.parseBoolean(String.valueOf(settingsUpdate.getOrDefault("registrationOpen", true)));
         String currencies = String.valueOf(settingsUpdate.getOrDefault("supportedCurrencies", "USD,PKR,AED,EUR,GBP"));
-        String defaultCurrency = String.valueOf(settingsUpdate.getOrDefault("defaultCurrency", "USD"));
+        String defaultCurrency = String.valueOf(settingsUpdate.getOrDefault("defaultCurrency", "PKR"));
         User admin = userRepository.findById(adminDetails.getId()).orElse(null);
         Map<String, Object> updated = systemSettingService.updateAdminSettings(
                 registrationOpen, currencies, defaultCurrency, admin);

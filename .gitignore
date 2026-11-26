@@ -80,3 +80,7 @@ Thumbs.db
 
 # Uploaded user files (KYC documents etc.) — never commit
 uploads/
+
+# Local database dumps (contain real data)
+backups/
+.env.bak-*

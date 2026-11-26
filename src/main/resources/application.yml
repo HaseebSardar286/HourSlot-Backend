@@ -15,6 +15,16 @@ spring:
     username: ${DATABASE_USER:}
     password: ${DATABASE_PASSWORD:}
     driver-class-name: org.postgresql.Driver
+    # Neon (serverless Postgres) drops idle connections and suspends compute; without these the
+    # pool hands out dead sockets and requests fail with "Connection reset" (HTTP 500).
+    hikari:
+      max-lifetime: 240000        # recycle every 4 min, below Neon's idle cut-off
+      idle-timeout: 120000
+      keepalive-time: 60000       # ping idle connections every minute
+      connection-timeout: 20000   # allow for Neon cold start
+      validation-timeout: 5000
+      minimum-idle: 2
+      maximum-pool-size: 10
 
   jpa:
     open-in-view: false
@@ -27,8 +37,8 @@ spring:
 
   servlet:
     multipart:
-      max-file-size: 15MB
-      max-request-size: 20MB
+      max-file-size: 50MB
+      max-request-size: 55MB
 
   data:
     redis:
@@ -53,6 +63,19 @@ app:
   # Zone the JVM runs in; booking wall-clock times are interpreted in this zone.
   timezone: ${APP_TIMEZONE:Asia/Karachi}
   frontend-base-url: ${FRONTEND_BASE_URL:http://localhost:3000}
+  # Duemet never collects money on the platform. Businesses pay plan invoices into this account directly.
+  billing:
+    company-name: ${DUEMET_COMPANY_NAME:Duemet}
+    company-address: ${DUEMET_COMPANY_ADDRESS:}
+    company-email: ${DUEMET_BILLING_EMAIL:}
+    payee:
+      account-title: ${DUEMET_PAYEE_ACCOUNT_TITLE:}
+      bank-name: ${DUEMET_PAYEE_BANK_NAME:}
+      account-number: ${DUEMET_PAYEE_ACCOUNT_NUMBER:}
+      iban: ${DUEMET_PAYEE_IBAN:}
+      jazzcash: ${DUEMET_PAYEE_JAZZCASH:}
+      easypaisa: ${DUEMET_PAYEE_EASYPAISA:}
+      instructions: ${DUEMET_PAYEE_INSTRUCTIONS:}
   security:
     # Mark session cookies Secure (HTTPS only). Set true in any deployed environment.
     cookie-secure: ${COOKIE_SECURE:false}
@@ -71,6 +94,8 @@ app:
     secret-key: ${R2_SECRET_KEY:}
     bucket-name: ${R2_BUCKET_NAME:}
     public-url: ${R2_PUBLIC_URL:}
+    # Bucket with NO public access for verification (KYC) documents. Empty = keep them in the main bucket.
+    private-bucket-name: ${R2_PRIVATE_BUCKET_NAME:}
     path-style-access: true
     chunked-encoding: false
     folders:
@@ -82,6 +107,21 @@ app:
     secret-key: ${STRIPE_SECRET_KEY:}
     webhook-secret: ${STRIPE_WEBHOOK_SECRET:}
     commission-percentage: 0.0
+  # Encrypts gateway secrets a super admin saves in Admin > Billing. Falls back to JWT_SECRET; changing it
+  # means the secrets must be entered again.
+  settings:
+    encryption-key: ${APP_SETTINGS_KEY:}
+  # Safepay (Pakistan) — one-tap plan payments with automatic renewal. Values saved in Admin > Billing win;
+  # these env vars are the fallback. Empty keys = card payments switched off.
+  safepay:
+    environment: ${SAFEPAY_ENV:sandbox}            # sandbox | production
+    secret-key: ${SAFEPAY_SECRET_KEY:}             # Developers > API keys: private secret key
+    webhook-secret: ${SAFEPAY_WEBHOOK_SECRET:}     # Developers > Endpoints: the endpoint's shared secret
+    # Duemet plan code -> Safepay monthly plan id (Subscriptions > Plans), e.g. PRO:plan_abc,BUSINESS:plan_def
+    plans: ${SAFEPAY_PLANS:}
+    # Paths as used by Safepay's official SDK (getsafepay/sfpy-php). Override only if Safepay changes them.
+    cancel-path: ${SAFEPAY_CANCEL_PATH:/client/subscriptions/v1/{id}/cancel}
+    subscribe-path: ${SAFEPAY_SUBSCRIBE_PATH:/checkout/subscribe}
   push:
     vapid-public-key: ${VAPID_PUBLIC_KEY:}
     vapid-private-key: ${VAPID_PRIVATE_KEY:}

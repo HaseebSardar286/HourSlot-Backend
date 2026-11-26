@@ -386,7 +386,7 @@ public class BusinessController {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("current", current);
         body.put("plans", plans);
-        body.put("billingNote", "Stripe Billing checkout ships next. Your org stays on the current plan until then.");
+        body.put("billingNote", "Prices are per month in PKR. Pay Duemet directly by bank or wallet; your plan switches on when we confirm the payment.");
         return ResponseEntity.ok(body);
     }
 

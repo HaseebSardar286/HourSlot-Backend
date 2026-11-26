@@ -51,6 +51,32 @@ public class MailService {
         }
     }
 
+    /**
+     * A plain notice with an optional button into the app. Every line is escaped here; {@code path} is an
+     * app path such as /profile/bookings/12.
+     */
+    public void sendNoticeEmail(String to, String subject, String heading, java.util.List<String> lines,
+                                String buttonLabel, String path) {
+        if (to == null || to.isBlank()) {
+            return;
+        }
+        StringBuilder html = new StringBuilder("<div style=\"font-family:Arial,sans-serif;color:#0f1b33;max-width:560px\">")
+                .append("<h2 style=\"margin:0 0 12px\">").append(e(heading)).append("</h2>");
+        for (String line : lines) {
+            if (line != null && !line.isBlank()) {
+                html.append("<p style=\"margin:0 0 10px;line-height:1.5\">").append(e(line)).append("</p>");
+            }
+        }
+        if (buttonLabel != null && path != null) {
+            html.append("<p style=\"margin:18px 0\"><a href=\"").append(e(frontendBaseUrl + path))
+                    .append("\" style=\"display:inline-block;padding:11px 20px;color:#fff;background:#2563eb;")
+                    .append("border-radius:8px;text-decoration:none;font-weight:bold\">").append(e(buttonLabel))
+                    .append("</a></p>");
+        }
+        html.append("<p style=\"color:#7a879f;font-size:12px\">Duemet keeps the record. Payments go directly to the business.</p></div>");
+        sendEmail(to, subject, html.toString());
+    }
+
     public void sendPasswordResetEmail(String email, String token) {
         String resetUrl = frontendBaseUrl + "/auth/reset-password?token=" + token;
         String subject = "Reset Your Password - Duemet";
@@ -144,6 +170,39 @@ public class MailService {
                 + "<p><a href=\"" + verifyUrl + "\" style=\"display:inline-block;padding:10px 20px;"
                 + "color:#fff;background-color:#1a8a8a;border-radius:4px;text-decoration:none;\">Verify email</a></p>"
                 + "<p>If you did not create an account, you can ignore this email.</p>";
+        sendEmail(email, subject, html);
+    }
+
+    public void sendBookingReminderEmail(
+            String email, String customerName, String serviceName, String timeStr, String branchName, String code) {
+        String subject = "Reminder: " + (serviceName == null ? "your appointment" : serviceName) + " at " + timeStr + " - Duemet";
+        String html = "<h2>See you soon, " + e(customerName) + "!</h2>"
+                + "<p>This is a reminder of your <strong>" + e(serviceName) + "</strong> at <strong>"
+                + e(branchName) + "</strong>.</p>"
+                + "<p><strong>When:</strong> " + e(timeStr) + "<br><strong>Booking:</strong> " + e(code) + "</p>"
+                + "<p>Can't make it? <a href=\"" + frontendBaseUrl + "/profile/bookings\">Reschedule or cancel</a> "
+                + "so someone else can take the slot.</p>";
+        sendEmail(email, subject, html);
+    }
+
+    /** Reminder with one-click "I'll be there" / "I can't make it" links (no login needed). */
+    public void sendBookingReminderEmail(String email, String customerName, String serviceName, String timeStr,
+                                         String branchName, String code, String confirmToken) {
+        if (confirmToken == null) {
+            sendBookingReminderEmail(email, customerName, serviceName, timeStr, branchName, code);
+            return;
+        }
+        String link = frontendBaseUrl + "/c/" + confirmToken;
+        String btn = "display:inline-block;padding:10px 18px;border-radius:8px;text-decoration:none;font-weight:600;";
+        String subject = "Reminder: " + (serviceName == null ? "your appointment" : serviceName) + " at " + timeStr + " - Duemet";
+        String html = "<h2>See you soon, " + e(customerName) + "!</h2>"
+                + "<p>This is a reminder of your <strong>" + e(serviceName) + "</strong> at <strong>"
+                + e(branchName) + "</strong>.</p>"
+                + "<p><strong>When:</strong> " + e(timeStr) + "<br><strong>Booking:</strong> " + e(code) + "</p>"
+                + "<p>Please let us know if you're coming:</p>"
+                + "<p><a href=\"" + link + "?answer=yes\" style=\"" + btn + "color:#fff;background:#2563eb;\">I'll be there</a>"
+                + " &nbsp; <a href=\"" + link + "?answer=no\" style=\"" + btn + "color:#b42318;background:#fdecea;\">I can't make it</a></p>"
+                + "<p style=\"color:#667085;font-size:13px\">Cancelling frees the slot for someone else.</p>";
         sendEmail(email, subject, html);
     }
 

@@ -696,6 +696,8 @@ public class RowMappers {
             booking.setCustomerPackage(pkg);
         }
         booking.setVersion(JdbcSupport.getInt(rs, "version"));
+        booking.setGuestName(JdbcSupport.optionalString(rs, "guest_name"));
+        booking.setGuestPhone(JdbcSupport.optionalString(rs, "guest_phone"));
         booking.setCreatedAt(JdbcSupport.localDateTime(rs, "created_at"));
         booking.setUpdatedAt(JdbcSupport.localDateTime(rs, "updated_at"));
         booking.setDeletedAt(JdbcSupport.localDateTime(rs, "deleted_at"));

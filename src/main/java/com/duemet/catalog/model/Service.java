@@ -33,7 +33,7 @@ public class Service {
     private BigDecimal basePrice;
 
     @Builder.Default
-    private String currency = "USD";
+    private String currency = "PKR";
 
     @NotNull
     @Min(1)
@@ -109,7 +109,7 @@ public class Service {
         this.createdAt = LocalDateTime.now();
         this.updatedAt = LocalDateTime.now();
         if (this.currency == null) {
-            this.currency = "USD";
+            this.currency = "PKR";
         }
     }
 

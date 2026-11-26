@@ -174,7 +174,7 @@ public class ProviderWorkspaceController {
                 .name(request.getName().trim())
                 .description(request.getDescription())
                 .basePrice(BigDecimal.valueOf(price))
-                .currency(blank(request.getCurrency(), orgCurrency(business)))
+                .currency(orgCurrency(business))
                 .durationMinutes(request.getDurationMinutes() == null ? 60 : request.getDurationMinutes())
                 .bufferMinutes(request.getBufferMinutes() == null ? 0 : request.getBufferMinutes())
                 .active(request.getActive() == null || request.getActive())
@@ -207,7 +207,7 @@ public class ProviderWorkspaceController {
         if (request.getName() != null) service.setName(request.getName().trim());
         if (request.getDescription() != null) service.setDescription(request.getDescription());
         if (request.getPrice() != null) service.setPrice(request.getPrice());
-        if (request.getCurrency() != null) service.setCurrency(request.getCurrency());
+        service.setCurrency(orgCurrency(business)); // always the business's own currency
         if (request.getDurationMinutes() != null) service.setDurationMinutes(request.getDurationMinutes());
         if (request.getBufferMinutes() != null) service.setBufferMinutes(request.getBufferMinutes());
         if (request.getActive() != null) service.setActive(request.getActive());
@@ -299,6 +299,18 @@ public class ProviderWorkspaceController {
         body.put("tier1Types", tier1);
         body.put("tier2Types", tier2);
         return ResponseEntity.ok(body);
+    }
+
+    @GetMapping("/verification-documents/{id}/file")
+    public ResponseEntity<byte[]> verificationDocFile(
+            @PathVariable Long id,
+            @AuthenticationPrincipal CustomUserDetails userDetails) throws Exception {
+        Business business = requireIndividual(userDetails);
+        BusinessVerificationDocument doc = verificationDocumentService.list(business).stream()
+                .filter(d -> d.getId().equals(id))
+                .findFirst()
+                .orElseThrow(() -> new RuntimeException("Document not found."));
+        return VerificationDocumentController.fileResponse(verificationDocumentService.loadFile(doc));
     }
 
     @PostMapping(value = "/verification-documents", consumes = {"multipart/form-data"})
@@ -394,7 +406,8 @@ public class ProviderWorkspaceController {
         row.put("id", doc.getId());
         row.put("documentType", doc.getDocumentType());
         row.put("status", doc.getStatus());
-        String fileUrl = doc.getMediaAsset() == null ? null : doc.getMediaAsset().getUrl();
+        // Never hand out the storage URL: the owner reads the file through the authenticated endpoint below.
+        String fileUrl = doc.getMediaAsset() == null ? null : "/api/provider/verification-documents/" + doc.getId() + "/file";
         row.put("fileUrl", fileUrl);
         row.put("url", fileUrl);
         row.put("originalFilename", doc.getOriginalFilename());
@@ -405,11 +418,12 @@ public class ProviderWorkspaceController {
         return row;
     }
 
-    private static String orgCurrency(Business business) {
-        if (business.getOrganization() != null && business.getOrganization().getDefaultCurrency() != null) {
-            return business.getOrganization().getDefaultCurrency();
-        }
-        return "PKR";
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.duemet.catalog.services.CatalogLocaleService catalogLocale;
+
+    /** The business's real currency (its organisation is often only an id stub here, whose default is not real). */
+    private String orgCurrency(Business business) {
+        return catalogLocale.resolveCurrency(business);
     }
 
     private static String blank(String value, String fallback) {

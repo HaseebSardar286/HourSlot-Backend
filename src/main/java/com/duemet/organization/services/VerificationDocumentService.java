@@ -207,7 +207,7 @@ public class VerificationDocumentService {
                 MediaAsset old = existing.getMediaAsset();
                 if (objectStorageService.isConfigured()) {
                     if (old.getStorageKey() != null && old.getStorageKey().contains("/")) {
-                        objectStorageService.deleteByKey(old.getStorageKey());
+                        objectStorageService.delete(old.getStorageKey(), old.getUrl());
                     } else {
                         objectStorageService.deleteByPublicUrl(old.getUrl());
                     }
@@ -339,6 +339,17 @@ public class VerificationDocumentService {
         String ext = resolveExtension(file);
         String namePrefix = "biz-" + businessId + "-" + documentType.toLowerCase(Locale.ROOT);
 
+        if (objectStorageService.hasPrivateBucket()) {
+            // KYC files belong in the private bucket: no public URL exists for them.
+            ObjectStorageService.StoredObject stored = objectStorageService.uploadPrivate(
+                    objectStorageService.verificationFolder(),
+                    namePrefix,
+                    file.getContentType(),
+                    file.getBytes(),
+                    ext);
+            return new StoredFile(stored.storageKey(), stored.publicUrl());
+        }
+
         if (objectStorageService.isConfigured()) {
             ObjectStorageService.StoredObject stored = objectStorageService.upload(
                     objectStorageService.verificationFolder(),
@@ -377,7 +388,7 @@ public class VerificationDocumentService {
         String key = asset.getStorageKey();
         byte[] bytes;
         if (key.contains("/")) {
-            bytes = objectStorageService.download(key);
+            bytes = objectStorageService.download(key, asset.getUrl());
         } else {
             Path dir = Paths.get(uploadDir).toAbsolutePath().normalize().resolve("verification");
             Path file = dir.resolve(key).normalize();

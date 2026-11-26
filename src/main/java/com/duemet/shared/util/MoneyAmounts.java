@@ -31,7 +31,7 @@ public final class MoneyAmounts {
 
     public static long toStripeUnitAmount(BigDecimal amount, String currency) {
         BigDecimal value = amount == null ? BigDecimal.ZERO : amount;
-        String code = currency == null ? "USD" : currency.trim().toUpperCase(Locale.ROOT);
+        String code = currency == null ? "PKR" : currency.trim().toUpperCase(Locale.ROOT);
         if (ZERO_DECIMAL.contains(code)) {
             return value.setScale(0, RoundingMode.HALF_UP).longValue();
         }

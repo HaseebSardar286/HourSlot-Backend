@@ -47,6 +47,18 @@ public class OrganizationController {
         return ResponseEntity.ok(toView(organization));
     }
 
+    /** Currency, country and timezone only, so staff screens show prices and times like the owner's. */
+    @GetMapping("/locale")
+    @PreAuthorize("hasAnyRole('BUSINESS_OWNER', 'BUSINESS_STAFF')")
+    public ResponseEntity<?> locale(@AuthenticationPrincipal CustomUserDetails userDetails) {
+        Map<String, Object> full = toView(orgFor(userDetails));
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (String k : new String[] {"id", "defaultCurrency", "countryCode", "region", "city", "timezone"}) {
+            out.put(k, full.get(k));
+        }
+        return ResponseEntity.ok(out);
+    }
+
     @PutMapping
     public ResponseEntity<?> update(
             @Valid @RequestBody OrganizationUpdateRequest request,

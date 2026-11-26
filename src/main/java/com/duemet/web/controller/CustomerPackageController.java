@@ -10,6 +10,7 @@ import com.duemet.catalog.repository.ServicePackageRepository;
 import com.duemet.catalog.repository.ServiceRepository;
 import com.duemet.identity.model.User;
 import com.duemet.identity.repository.UserRepository;
+import com.duemet.billing.PackagePurchaseService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -38,8 +39,11 @@ public class CustomerPackageController {
     @Autowired
     private ServiceRepository serviceRepository;
 
+    @Autowired
+    private com.duemet.billing.PackagePurchaseService packagePurchases;
+
     @GetMapping("/customer/packages")
-    @PreAuthorize("hasRole('CUSTOMER')")
+    @PreAuthorize("hasAnyRole('CUSTOMER', 'BUSINESS_OWNER')")
     public ResponseEntity<?> getCustomerPackages(@AuthenticationPrincipal CustomUserDetails userDetails) {
         User customer = userRepository.findById(userDetails.getId())
                 .orElseThrow(() -> new RuntimeException("Customer not found."));
@@ -48,7 +52,7 @@ public class CustomerPackageController {
     }
 
     @GetMapping("/customer/packages/eligible")
-    @PreAuthorize("hasRole('CUSTOMER')")
+    @PreAuthorize("hasAnyRole('CUSTOMER', 'BUSINESS_OWNER')")
     public ResponseEntity<?> getEligiblePackages(
             @RequestParam Long serviceId,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
@@ -87,7 +91,7 @@ public class CustomerPackageController {
     }
 
     @PostMapping("/packages/{id}/purchase")
-    @PreAuthorize("hasRole('CUSTOMER')")
+    @PreAuthorize("hasAnyRole('CUSTOMER', 'BUSINESS_OWNER')")
     public ResponseEntity<?> purchasePackage(
             @PathVariable Long id,
             @RequestParam(required = false, defaultValue = "VENUE") String paymentMethod,
@@ -99,28 +103,23 @@ public class CustomerPackageController {
         ServicePackage servicePackage = servicePackageRepository.findById(id)
                 .orElseThrow(() -> new RuntimeException("Service Package not found."));
 
-        if (paymentMethod.equalsIgnoreCase("ONLINE")) {
-            Map<String, Object> res = new HashMap<>();
-            res.put("stripeCheckoutRequired", true);
-            res.put("packageId", id);
-            return ResponseEntity.ok(res);
+        if (!servicePackage.isActive() || servicePackage.getDeletedAt() != null) {
+            return ResponseEntity.badRequest().body(new MessageResponse("This package is no longer on sale."));
         }
 
-        LocalDateTime expiresAt = null;
-        if (servicePackage.getExpiryDays() > 0) {
-            expiresAt = LocalDateTime.now().plusDays(servicePackage.getExpiryDays());
-        }
-
+        // The customer pays the business directly. Until the business confirms that payment (on its Payments
+        // page) the package is WAITING_PAYMENT and its sessions cannot be booked. The expiry starts on confirmation.
         CustomerPackage cp = CustomerPackage.builder()
                 .customerUser(customer)
                 .servicePackage(servicePackage)
                 .business(servicePackage.getBusiness())
                 .sessionsRemaining(servicePackage.getSessionsCount())
-                .expiresAt(expiresAt)
-                .status("ACTIVE")
+                .expiresAt(null)
+                .status(PackagePurchaseService.WAITING)
                 .build();
 
         customerPackageRepository.save(cp);
+        packagePurchases.notifyRequested(cp.getId());
         return ResponseEntity.ok(cp);
     }
 }

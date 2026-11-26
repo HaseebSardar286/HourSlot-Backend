@@ -99,7 +99,7 @@ public class ReviewController {
         }
 
         // 1. Check ownership
-        if (!booking.getCustomer().getId().equals(userDetails.getId())) {
+        if (!java.util.Objects.equals(booking.getCustomer() == null ? null : booking.getCustomer().getId(), userDetails.getId())) {
             return ResponseEntity.status(403).body(new MessageResponse("Error: Unauthorized to review this booking."));
         }
 
@@ -142,7 +142,7 @@ public class ReviewController {
     }
 
     @PostMapping("/favorites/{businessId}")
-    @PreAuthorize("hasRole('CUSTOMER')")
+    @PreAuthorize("hasAnyRole('CUSTOMER', 'BUSINESS_OWNER')")
     public ResponseEntity<?> addFavorite(
             @PathVariable Long businessId,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
@@ -167,7 +167,7 @@ public class ReviewController {
     }
 
     @DeleteMapping("/favorites/{businessId}")
-    @PreAuthorize("hasRole('CUSTOMER')")
+    @PreAuthorize("hasAnyRole('CUSTOMER', 'BUSINESS_OWNER')")
     public ResponseEntity<?> removeFavorite(
             @PathVariable Long businessId,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
@@ -188,7 +188,7 @@ public class ReviewController {
     }
 
     @GetMapping("/favorites")
-    @PreAuthorize("hasRole('CUSTOMER')")
+    @PreAuthorize("hasAnyRole('CUSTOMER', 'BUSINESS_OWNER')")
     public ResponseEntity<?> getCustomerFavorites(@AuthenticationPrincipal CustomUserDetails userDetails) {
         User customer = userRepository.findById(userDetails.getId())
                 .orElseThrow(() -> new RuntimeException("Customer not found."));

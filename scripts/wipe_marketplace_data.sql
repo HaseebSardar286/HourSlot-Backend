@@ -1,6 +1,6 @@
 -- Wipe marketplace/account data while keeping platform essentials
 -- (roles, permissions, plans, entitlements, feature_flags, system_settings,
---  nav_menus, service categories, flyway). Reviews and demo geo/community rows are cleared.
+--  service categories, flyway). Reviews and demo geo/community rows are cleared.
 -- IMPORTANT: do not use TRUNCATE ... CASCADE — roles/settings have FKs to users/orgs/businesses.
 -- businesses/organizations/users cannot be TRUNCATEd while roles/settings reference them; use DELETE.
 

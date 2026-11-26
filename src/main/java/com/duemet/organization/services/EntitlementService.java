@@ -109,20 +109,22 @@ public class EntitlementService {
         usage.put("businesses", countBusinesses(organization));
         usage.put("serviceAreas", countServiceAreasForOrganization(organization.getId()));
 
+        // Load the plan catalogue once (was one query per plan per lookup: ~60 queries per call).
+        List<PlanRows> catalogue = loadCatalogue();
         Map<String, String> unlocksAt = new LinkedHashMap<>();
         for (String code : List.of(
                 PEAK_PRICING, PACKAGES, WAITLIST, LAST_MINUTE_DEALS, YIELD_DASHBOARD, WHITE_LABEL,
                 OWNER_REPLY, HOME_SERVICE)) {
             if (!asBoolean(entitlements.get(code))) {
-                unlocksAt.put(code, firstPlanUnlocking(code));
+                unlocksAt.put(code, firstPlanUnlocking(catalogue, code));
             }
         }
-        unlocksAt.put(MAX_BRANCHES, firstPlanWithHigherLimit(MAX_BRANCHES, asInt(entitlements.get(MAX_BRANCHES), 1)));
-        unlocksAt.put(MAX_STAFF, firstPlanWithHigherLimit(MAX_STAFF, asInt(entitlements.get(MAX_STAFF), 2)));
+        unlocksAt.put(MAX_BRANCHES, firstPlanWithHigherLimit(catalogue, MAX_BRANCHES, asInt(entitlements.get(MAX_BRANCHES), 1)));
+        unlocksAt.put(MAX_STAFF, firstPlanWithHigherLimit(catalogue, MAX_STAFF, asInt(entitlements.get(MAX_STAFF), 2)));
         unlocksAt.put(MAX_SERVICE_AREAS,
-                firstPlanWithHigherLimit(MAX_SERVICE_AREAS, asInt(entitlements.get(MAX_SERVICE_AREAS), 0)));
+                firstPlanWithHigherLimit(catalogue, MAX_SERVICE_AREAS, asInt(entitlements.get(MAX_SERVICE_AREAS), 0)));
         unlocksAt.put(MAX_QUOTES_MONTHLY,
-                firstPlanWithHigherLimit(MAX_QUOTES_MONTHLY, asInt(entitlements.get(MAX_QUOTES_MONTHLY), 20)));
+                firstPlanWithHigherLimit(catalogue, MAX_QUOTES_MONTHLY, asInt(entitlements.get(MAX_QUOTES_MONTHLY), 20)));
 
         return new OwnerPlanSnapshot(
                 plan.getCode(),
@@ -230,21 +232,38 @@ public class EntitlementService {
         return values;
     }
 
+    private record PlanRows(SubscriptionPlan plan, List<PlanEntitlement> rows) {}
+
+    private List<PlanRows> loadCatalogue() {
+        return subscriptionPlanRepository.findByActiveTrueOrderBySortOrderAsc().stream()
+                .map(p -> new PlanRows(p, planEntitlementRepository.findByPlan(p)))
+                .toList();
+    }
+
     private String firstPlanUnlocking(String entitlementCode) {
-        for (SubscriptionPlan plan : subscriptionPlanRepository.findByActiveTrueOrderBySortOrderAsc()) {
-            for (PlanEntitlement row : planEntitlementRepository.findByPlan(plan)) {
+        return firstPlanUnlocking(loadCatalogue(), entitlementCode);
+    }
+
+    private String firstPlanWithHigherLimit(String limitCode, int currentMax) {
+        return firstPlanWithHigherLimit(loadCatalogue(), limitCode, currentMax);
+    }
+
+    private static String firstPlanUnlocking(List<PlanRows> catalogue, String entitlementCode) {
+        for (PlanRows pr : catalogue) {
+            for (PlanEntitlement row : pr.rows()) {
                 if (entitlementCode.equals(row.getEntitlementCode())
                         && asBoolean(coerce(row.getValueType(), row.getValue()))) {
-                    return plan.getName();
+                    return pr.plan().getName();
                 }
             }
         }
         return "a paid plan";
     }
 
-    private String firstPlanWithHigherLimit(String limitCode, int currentMax) {
-        for (SubscriptionPlan plan : subscriptionPlanRepository.findByActiveTrueOrderBySortOrderAsc()) {
-            for (PlanEntitlement row : planEntitlementRepository.findByPlan(plan)) {
+    private static String firstPlanWithHigherLimit(List<PlanRows> catalogue, String limitCode, int currentMax) {
+        for (PlanRows pr : catalogue) {
+            SubscriptionPlan plan = pr.plan();
+            for (PlanEntitlement row : pr.rows()) {
                 if (limitCode.equals(row.getEntitlementCode())
                         && asInt(coerce(row.getValueType(), row.getValue()), 0) > currentMax) {
                     return plan.getName();

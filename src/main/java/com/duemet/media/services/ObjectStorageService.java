@@ -46,6 +46,16 @@ public class ObjectStorageService {
     @Value("${app.r2.public-url:}")
     private String publicUrl;
 
+    /**
+     * Optional bucket WITHOUT public access, for KYC / verification documents. When set, those files
+     * never get a public URL; they are only streamed through authenticated API endpoints.
+     */
+    @Value("${app.r2.private-bucket-name:}")
+    private String privateBucketName;
+
+    /** Marker stored as the media URL of objects in the private bucket (never a fetchable address). */
+    public static final String PRIVATE_URL_PREFIX = "r2-private://";
+
     @Value("${app.r2.path-style-access:true}")
     private boolean pathStyleAccess;
 
@@ -87,6 +97,60 @@ public class ObjectStorageService {
                 && secretKey != null && !secretKey.isBlank()
                 && publicUrl != null && !publicUrl.isBlank()
                 && bucketName != null && !bucketName.isBlank();
+    }
+
+    public boolean hasPrivateBucket() {
+        return isConfigured() && privateBucketName != null && !privateBucketName.isBlank();
+    }
+
+    /** Upload to the private bucket; the returned URL is a marker, not a public address. */
+    public StoredObject uploadPrivate(String folder, String namePrefix, String contentType, byte[] bytes, String extension) {
+        if (!hasPrivateBucket()) {
+            throw new IllegalStateException("Private object storage is not configured");
+        }
+        String bucket = privateBucketName.trim();
+        String key = normalizeFolder(folder) + "/" + sanitizeName(namePrefix) + "-" + UUID.randomUUID()
+                + normalizeExtension(extension);
+        try (S3Client client = buildClient()) {
+            client.putObject(PutObjectRequest.builder()
+                            .bucket(bucket)
+                            .key(key)
+                            .contentType(contentType != null && !contentType.isBlank() ? contentType : "application/octet-stream")
+                            .build(),
+                    RequestBody.fromBytes(bytes));
+        } catch (S3Exception e) {
+            throw translateS3Failure("upload", e);
+        }
+        log.info("Uploaded private object to R2 bucket={} key={}", bucket, key);
+        return new StoredObject(key, PRIVATE_URL_PREFIX + bucket + "/" + key);
+    }
+
+    /** Reads an object, from the private bucket when its stored URL carries the private marker. */
+    public byte[] download(String key, String storedUrl) {
+        return downloadFrom(bucketFor(storedUrl), key);
+    }
+
+    /** Deletes an object, from the private bucket when its stored URL carries the private marker. */
+    public void delete(String key, String storedUrl) {
+        if (!isConfigured() || key == null || key.isBlank()) {
+            return;
+        }
+        String bucket = bucketFor(storedUrl);
+        try (S3Client client = buildClient()) {
+            client.deleteObject(DeleteObjectRequest.builder().bucket(bucket).key(key).build());
+            log.info("Deleted object from R2 bucket={} key={}", bucket, key);
+        } catch (Exception e) {
+            log.warn("Failed to delete R2 object bucket={} key={}: {}", bucket, key, e.getMessage());
+        }
+    }
+
+    private String bucketFor(String storedUrl) {
+        if (storedUrl != null && storedUrl.startsWith(PRIVATE_URL_PREFIX)) {
+            String rest = storedUrl.substring(PRIVATE_URL_PREFIX.length());
+            int slash = rest.indexOf('/');
+            return slash > 0 ? rest.substring(0, slash) : privateBucketName;
+        }
+        return bucketName;
     }
 
     public String verificationFolder() {
@@ -166,11 +230,15 @@ public class ObjectStorageService {
 
     /** Read an object's bytes by key — used for private files such as verification documents. */
     public byte[] download(String key) {
+        return downloadFrom(bucketName, key);
+    }
+
+    private byte[] downloadFrom(String bucket, String key) {
         if (!isConfigured() || key == null || key.isBlank()) {
             throw new IllegalStateException("Object storage is not configured");
         }
         try (S3Client client = buildClient()) {
-            return client.getObjectAsBytes(GetObjectRequest.builder().bucket(bucketName).key(key).build())
+            return client.getObjectAsBytes(GetObjectRequest.builder().bucket(bucket).key(key).build())
                     .asByteArray();
         } catch (S3Exception e) {
             throw translateS3Failure("download", e);

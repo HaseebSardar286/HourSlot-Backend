@@ -157,7 +157,7 @@ public class AvailabilityController {
             if (scheduleService.isHoliday(branch, staff, localDate)) {
                 continue;
             }
-            ScheduleService.DayHours wh = scheduleService.resolveDayHours(branch, staff, dayOfWeek).orElse(null);
+            ScheduleService.DayHours wh = scheduleService.resolveDayHours(branch, staff, localDate).orElse(null);
             if (wh == null || wh.isClosed() || wh.getIntervals() == null || wh.getIntervals().isEmpty()) {
                 continue;
             }

@@ -150,21 +150,32 @@ public class BookingPolicyService {
      */
     public void requirePrepaymentIfNeeded(Long customerId, Long businessId, String paymentMethod) {
         BusinessPolicy policy = policyRepository.find(businessId);
-        if (policy.prepayAfterNoShows() <= 0 || "ONLINE".equals(paymentMethod) || "PACKAGE".equals(paymentMethod)) {
+        if (policy.prepayAfterNoShows() <= 0 || "TRANSFER".equals(paymentMethod) || "ONLINE".equals(paymentMethod)
+                || "PACKAGE".equals(paymentMethod)) {
             return;
         }
         if (incidentRepository.countNoShows(customerId, businessId) >= policy.prepayAfterNoShows()) {
             throw new IllegalArgumentException(
-                    "Because of earlier missed appointments, this provider asks you to pay online when booking.");
+                    "Because of earlier missed appointments, this provider asks you to pay when booking. Choose pay now by bank or wallet.");
         }
     }
 
     private void refundIfPaid(Booking booking, BigDecimal keep) {
-        if (paymentService != null && booking.getPaymentStatus() != null
-                && booking.getPaymentStatus().toUpperCase().startsWith("PAID")) {
-            paymentService.refundCancelledBooking(booking.getId(), keep);
+        String paid = booking.getPaymentStatus() == null ? "" : booking.getPaymentStatus().toUpperCase();
+        if ("ONLINE".equalsIgnoreCase(booking.getPaymentMethod())) {
+            // Old card checkouts are refunded through the card provider.
+            if (paymentService != null && paid.startsWith("PAID")) {
+                paymentService.refundCancelledBooking(booking.getId(), keep);
+            }
+        } else if (bookingPayments != null && (paid.equals("PAID") || paid.equals("PARTIALLY_PAID"))) {
+            // Money paid straight to the business: it owes the customer a refund it sends itself.
+            bookingPayments.markRefundDue(booking.getId(), keep);
         }
     }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @org.springframework.context.annotation.Lazy
+    private com.duemet.billing.BookingPaymentService bookingPayments;
 
     /** Customers cannot reschedule inside the business's free-change window; the provider can always do so. */
     public void requireCustomerRescheduleAllowed(Booking booking) {

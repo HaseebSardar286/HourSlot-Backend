@@ -357,7 +357,7 @@ public class PaymentService {
                 .provider("STRIPE")
                 .providerPaymentId(providerPaymentId)
                 .amount(java.math.BigDecimal.valueOf(booking.getPrice()))
-                .currency(booking.getCurrency() == null ? "USD" : booking.getCurrency())
+                .currency(booking.getCurrency() == null ? "PKR" : booking.getCurrency())
                 .status("SUCCEEDED")
                 .rawPayload(rawPayload.isEmpty() ? null : rawPayload)
                 .build());
@@ -483,7 +483,7 @@ public class PaymentService {
                 .provider("STRIPE")
                 .providerPaymentId(providerPaymentId)
                 .amount(java.math.BigDecimal.valueOf(servicePackage.getPrice()))
-                .currency(servicePackage.getCurrency() == null ? "USD" : servicePackage.getCurrency())
+                .currency(servicePackage.getCurrency() == null ? "PKR" : servicePackage.getCurrency())
                 .status("SUCCEEDED")
                 .rawPayload(rawPayload.isEmpty() ? null : rawPayload)
                 .build());

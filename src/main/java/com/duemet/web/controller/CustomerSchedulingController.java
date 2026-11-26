@@ -31,7 +31,7 @@ import java.util.Map;
 /** Customer-side scheduling extras: waitlist for full days and repeat (recurring) bookings. */
 @RestController
 @RequestMapping("/api/customer")
-@PreAuthorize("hasRole('CUSTOMER')")
+@PreAuthorize("hasAnyRole('CUSTOMER', 'BUSINESS_OWNER')")
 public class CustomerSchedulingController {
 
     static final int MAX_OCCURRENCES = 12;

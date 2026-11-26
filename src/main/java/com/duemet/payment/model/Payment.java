@@ -36,7 +36,7 @@ public class Payment {
     private BigDecimal amount;
 
     @Builder.Default
-    private String currency = "USD";
+    private String currency = "PKR";
 
     private String status;
 

@@ -54,6 +54,8 @@ class BookingServiceGuardsTest {
     @Mock private com.duemet.identity.repository.CustomerAddressRepository customerAddressRepository;
     @Mock private com.duemet.booking.repository.BookingVisitRepository bookingVisitRepository;
     @Mock private com.duemet.booking.services.BookingPolicyService bookingPolicyService;
+    @Mock private com.duemet.billing.BookingPaymentService bookingPayments;
+    @Mock private com.duemet.catalog.services.CatalogLocaleService catalogLocale;
 
     @InjectMocks private BookingService bookingService;
 
@@ -110,15 +112,15 @@ class BookingServiceGuardsTest {
 
     @Test
     void staffLockIsTakenBeforeSlotValidation() {
-        when(scheduleService.resolveDayHours(any(), any(), anyInt())).thenReturn(Optional.empty());
+        when(scheduleService.resolveDayHours(any(), any(), any(java.time.LocalDate.class))).thenReturn(Optional.empty());
         LocalDateTime future = LocalDateTime.now().plusDays(1);
 
         assertThrows(RuntimeException.class,
-                () -> bookingService.createBooking(1L, 3L, 4L, 5L, future, null, null, "ONLINE"));
+                () -> bookingService.createBooking(1L, 3L, 4L, 5L, future, null, null, "VENUE"));
 
         InOrder order = inOrder(bookingRepository, scheduleService);
         order.verify(bookingRepository).lockSlotScope("booking:staff:5");
-        order.verify(scheduleService).resolveDayHours(any(), any(), anyInt());
+        order.verify(scheduleService).resolveDayHours(any(), any(), any(java.time.LocalDate.class));
     }
 
     @Test

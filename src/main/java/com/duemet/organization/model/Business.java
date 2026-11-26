@@ -150,7 +150,7 @@ public class Business {
                 && !organization.getDefaultCurrency().isBlank()) {
             return organization.getDefaultCurrency();
         }
-        return "USD";
+        return "PKR";
     }
 
     @JsonProperty("countryCode")

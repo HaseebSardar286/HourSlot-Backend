@@ -34,7 +34,7 @@ public class BookingRepository {
             id, public_code, customer_user_id, organization_id, business_id, branch_id,
             booking_time, end_time, status, total_price, currency, payment_status, payment_method,
             client_notes, internal_notes, source, customer_package_id, service_request_id, quote_id,
-            version, created_at, updated_at, deleted_at
+            version, created_at, updated_at, deleted_at, guest_name, guest_phone
             """;
 
     private static final String SELECT = "SELECT " + COLUMNS + " FROM bookings ";
@@ -43,7 +43,7 @@ public class BookingRepository {
             SELECT DISTINCT b.id, b.public_code, b.customer_user_id, b.organization_id, b.business_id, b.branch_id,
                    b.booking_time, b.end_time, b.status, b.total_price, b.currency, b.payment_status, b.payment_method,
                    b.client_notes, b.internal_notes, b.source, b.customer_package_id, b.service_request_id, b.quote_id,
-                   b.version, b.created_at, b.updated_at, b.deleted_at
+                   b.version, b.created_at, b.updated_at, b.deleted_at, b.guest_name, b.guest_phone
             FROM bookings b
             """;
 

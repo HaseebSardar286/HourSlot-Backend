@@ -20,18 +20,28 @@ public class UnpaidBookingExpiryJob {
     private final BookingRepository bookingRepository;
     private final com.duemet.marketing.PromoCodeService promoCodeService;
 
+    private final com.duemet.billing.BookingPaymentService bookingPayments;
+
     public UnpaidBookingExpiryJob(BookingRepository bookingRepository,
-                                  com.duemet.marketing.PromoCodeService promoCodeService) {
+                                  com.duemet.marketing.PromoCodeService promoCodeService,
+                                  com.duemet.billing.BookingPaymentService bookingPayments) {
         this.bookingRepository = bookingRepository;
         this.promoCodeService = promoCodeService;
+        this.bookingPayments = bookingPayments;
     }
 
     @Scheduled(fixedDelayString = "${app.booking.unpaid-expiry-ms:60000}")
     public void expireAbandonedOnlineBookings() {
         int expired = bookingRepository.expireUnpaidOnlinePending(
                 LocalDateTime.now().minusMinutes(EXPIRY_MINUTES));
+        int released = bookingPayments.expireUnpaidTransfers();
+        if (released > 0) {
+            log.info("Released {} transfer booking(s) with no payment uploaded in time", released);
+        }
         if (expired > 0) {
             log.info("Expired {} unpaid online booking(s) older than {} minutes", expired, EXPIRY_MINUTES);
+        }
+        if (expired + released > 0) {
             promoCodeService.releaseForCancelledBookings();
         }
     }

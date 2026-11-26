@@ -124,6 +124,26 @@ public class BusinessRepository {
         return found;
     }
 
+    /**
+     * The business this user runs: an owner or manager of its organisation. Staff are organisation members too,
+     * so {@link #findFirstByMemberUserId} must not be used for "is this the owner?" checks.
+     */
+    public Optional<Business> findFirstManagedByUserId(Long userId) {
+        Optional<Business> found = jdbc.findOne(SELECT + """
+                 JOIN organization_members om ON om.organization_id = b.organization_id
+                 WHERE om.user_id = :userId AND om.status = 'ACTIVE' AND om.deleted_at IS NULL
+                   AND b.deleted_at IS NULL
+                   AND EXISTS (SELECT 1 FROM member_roles mr JOIN roles r ON r.id = mr.role_id
+                                WHERE mr.user_id = om.user_id AND mr.deleted_at IS NULL
+                                  AND (mr.expires_at IS NULL OR mr.expires_at > now())
+                                  AND (mr.organization_id IS NULL OR mr.organization_id = b.organization_id)
+                                  AND r.code IN ('ORG_OWNER', 'ORG_MANAGER', 'BUSINESS_MANAGER', 'BRANCH_MANAGER'))
+                 LIMIT 1
+                """, jdbc.params().addValue("userId", userId), rows.business);
+        found.ifPresent(business -> hydrate(business, false));
+        return found;
+    }
+
     public boolean existsByMemberUserId(Long userId) {
         return jdbc.exists("""
                 SELECT COUNT(*) FROM businesses b

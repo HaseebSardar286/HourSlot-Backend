@@ -38,6 +38,12 @@ public class PaymentController {
             @RequestParam(required = false) Long packageId,
             @AuthenticationPrincipal CustomUserDetails userDetails) {
 
+        // Card checkout is retired: customers pay businesses directly and Duemet never holds their money.
+        // Kept only so old clients get a clear answer instead of being charged.
+        if (bookingId != null || packageId != null) {
+            return ResponseEntity.status(HttpStatus.GONE).body(new MessageResponse(
+                    "Card payment is no longer available. Pay the business directly by bank or wallet, or at the venue."));
+        }
         if (!paymentService.isConfigured()) {
             return ResponseEntity.badRequest()
                     .body(new MessageResponse("Online payments are not configured on this server."));

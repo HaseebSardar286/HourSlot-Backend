@@ -113,6 +113,12 @@ public class BookingService {
     @Autowired
     private com.duemet.marketing.PromoCodeService promoCodeService;
 
+    @Autowired
+    private com.duemet.billing.BookingPaymentService bookingPayments;
+
+    @Autowired
+    private com.duemet.catalog.services.CatalogLocaleService catalogLocale;
+
     /**
      * Home-visit / urgent options for a booking.
      * @param addressId customer address the provider should travel to
@@ -261,6 +267,10 @@ public class BookingService {
         LocalDateTime endTime = bookingTime.plusMinutes(service.getDurationMinutes());
         requireFuture(bookingTime, branch);
         String paymentMethod = normalizePaymentMethod(preferredPaymentMethod);
+        if (customerPackageId == null) {
+            bookingPayments.checkBookingChoice(branch.getBusiness().getId(), paymentMethod,
+                    visit != null && visit.bookedByCustomer());
+        }
         bookingPolicyService.requirePrepaymentIfNeeded(customer.getId(), branch.getBusiness().getId(),
                 customerPackageId != null ? "PACKAGE" : paymentMethod);
         CustomerAddress visitAddress = resolveVisitAddress(customer, service, visit);
@@ -282,13 +292,9 @@ public class BookingService {
         BigDecimal urgentFee = urgent ? urgentFee(service, quote.getTotalPrice()) : BigDecimal.ZERO;
         BigDecimal finalPrice = quote.getTotalPrice().add(urgentFee);
 
-        if ("ONLINE".equals(paymentMethod) && !paymentService.isConfigured()) {
-            // Never hold a slot for a payment that cannot be taken.
-            throw new IllegalArgumentException("Online payment is currently unavailable. Please pay at the venue.");
-        }
         String paymentStatus = "UNPAID";
         CustomerPackage customerPackage = null;
-        BookingStatus initialStatus = "ONLINE".equals(paymentMethod)
+        BookingStatus initialStatus = "ONLINE".equals(paymentMethod) || "TRANSFER".equals(paymentMethod)
                 ? BookingStatus.PENDING
                 : BookingStatus.CONFIRMED;
 
@@ -297,6 +303,9 @@ public class BookingService {
                     .orElseThrow(() -> new RuntimeException("Selected package was not found."));
             if (!customerPackage.getCustomerUser().getId().equals(customer.getId())) {
                 throw new RuntimeException("Selected package does not belong to this customer.");
+            }
+            if (com.duemet.billing.PackagePurchaseService.WAITING.equals(customerPackage.getStatus())) {
+                throw new RuntimeException("This package can be used once the business confirms your payment for it.");
             }
             if (!"ACTIVE".equals(customerPackage.getStatus()) || customerPackage.getSessionsRemaining() <= 0) {
                 throw new RuntimeException("Selected package is no longer active or is exhausted.");
@@ -323,6 +332,10 @@ public class BookingService {
             initialStatus = BookingStatus.CONFIRMED;
         }
 
+        // Pay at the venue (and package sessions) are confirmed straight away. Only pay-now (TRANSFER) waits as
+        // PENDING until the business confirms the customer's payment.
+        boolean bookedByCustomer = visit != null && visit.bookedByCustomer();
+
         Business business = branch.getBusiness();
         Booking booking = Booking.builder()
                 .customerUser(customer)
@@ -332,11 +345,8 @@ public class BookingService {
                 .bookingTime(bookingTime)
                 .endTime(endTime)
                 .totalPrice(finalPrice)
-                .currency(service.getCurrency() == null
-                        ? (business.getOrganization() != null && business.getOrganization().getDefaultCurrency() != null
-                                ? business.getOrganization().getDefaultCurrency()
-                                : "USD")
-                        : service.getCurrency())
+                // Always the business's own currency (from its organisation), never a per-service value.
+                .currency(catalogLocale.resolveCurrency(business))
                 .status(initialStatus)
                 .paymentStatus(paymentStatus)
                 .paymentMethod(paymentMethod)
@@ -388,15 +398,23 @@ public class BookingService {
                 .fromStatus(null)
                 .toStatus(saved.getStatus().name())
                 .changedBy(customer)
-                .reason("ONLINE".equals(paymentMethod) ? "CREATED_AWAITING_PAYMENT" : "CREATED")
+                .reason("ONLINE".equals(paymentMethod) || "TRANSFER".equals(paymentMethod) ? "CREATED_AWAITING_PAYMENT"
+                        : bookedByCustomer ? "CREATED_BY_CUSTOMER" : "CREATED")
                 .build());
+        if ("TRANSFER".equals(paymentMethod)) {
+            bookingPayments.openTransferWindow(saved.getId());
+        }
 
         log.info("Booking created id={} customerId={} status={} paymentStatus={}",
                 saved.getId(), customer.getId(), saved.getStatus(), saved.getPaymentStatus());
         return saved;
     }
 
-    private static final java.util.Set<String> CLIENT_PAYMENT_METHODS = java.util.Set.of("VENUE", "ONLINE");
+    /**
+     * VENUE: pay at the visit. TRANSFER: pay the business now by bank/wallet and upload proof.
+     * Card checkout (ONLINE) is retired: Duemet never takes customer money.
+     */
+    private static final java.util.Set<String> CLIENT_PAYMENT_METHODS = java.util.Set.of("VENUE", "TRANSFER");
 
     /** Only methods a customer may pick; PACKAGE is set server-side when a package session is consumed. */
     private static String normalizePaymentMethod(String preferred) {
@@ -516,8 +534,7 @@ public class BookingService {
 
     private void validateSlot(Branch branch, Staff staff, com.duemet.catalog.model.Service service,
                               LocalDateTime bookingTime, LocalDateTime endTime, Long excludeBookingId) {
-        int dayNum = bookingTime.getDayOfWeek().getValue();
-        ScheduleService.DayHours dayConfig = scheduleService.resolveDayHours(branch, staff, dayNum)
+        ScheduleService.DayHours dayConfig = scheduleService.resolveDayHours(branch, staff, bookingTime.toLocalDate())
                 .orElse(null);
         if (dayConfig == null || dayConfig.isClosed()) {
             throw new RuntimeException("The selected date/time is outside working hours (Closed).");
@@ -624,7 +641,7 @@ public class BookingService {
         boolean authorized = false;
         if (role == UserRole.SUPER_ADMIN) {
             authorized = true;
-        } else if (role == UserRole.CUSTOMER && booking.getCustomer() != null && booking.getCustomer().getId().equals(userId)) {
+        } else if (role == UserRole.CUSTOMER && booking.getCustomer() != null && java.util.Objects.equals(booking.getCustomer() == null ? null : booking.getCustomer().getId(), userId)) {
             authorized = true;
         } else if (role == UserRole.BUSINESS_OWNER) {
             User owner = tenancyService.findOwner(booking.resolvedBusiness()).orElse(null);
@@ -675,7 +692,8 @@ public class BookingService {
 
         booking.setBookingTime(newTime);
         booking.setEndTime(endTime);
-        // Status is kept: an unpaid online booking must stay PENDING until the payment webhook confirms it.
+        // Status is kept: a confirmed booking stays confirmed at its new time, and an unpaid pay-now booking stays
+        // PENDING until its payment is confirmed.
         if (booking.primaryItem() != null) {
             booking.primaryItem().setStartTime(newTime);
             booking.primaryItem().setEndTime(endTime);
@@ -686,7 +704,7 @@ public class BookingService {
                 .booking(saved)
                 .fromStatus(previous.name())
                 .toStatus(saved.getStatus().name())
-                .reason("RESCHEDULED")
+                .reason(role == UserRole.CUSTOMER ? "RESCHEDULED_BY_CUSTOMER" : "RESCHEDULED")
                 .build());
         return saved;
     }

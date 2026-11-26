@@ -50,7 +50,7 @@ public class Booking {
     private BigDecimal totalPrice;
 
     @Builder.Default
-    private String currency = "USD";
+    private String currency = "PKR";
 
     private String paymentStatus;
 
@@ -80,10 +80,24 @@ public class Booking {
     @JsonIgnore
     private LocalDateTime deletedAt;
 
+    /** Walk-in customers without an account (front desk). */
+    private String guestName;
+    private String guestPhone;
+
     @JsonProperty("customer")
     public CustomerView getCustomer() {
         if (customerUser == null) {
-            return null;
+            if (guestName == null) {
+                return null;
+            }
+            // Shown like an account holder so booking lists keep working; id stays null.
+            User guest = new User();
+            String[] parts = guestName.trim().split("\\s+", 2);
+            guest.setFirstName(parts[0]);
+            guest.setLastName(parts.length > 1 ? parts[1] : "");
+            guest.setEmail("Walk-in");
+            guest.setPhoneNumber(guestPhone);
+            return new CustomerView(null, guest);
         }
         return new CustomerView(customerUser.getId(), customerUser);
     }
@@ -131,7 +145,7 @@ public class Booking {
         this.createdAt = LocalDateTime.now();
         this.updatedAt = LocalDateTime.now();
         if (this.currency == null) {
-            this.currency = "USD";
+            this.currency = "PKR";
         }
         if (this.source == null) {
             this.source = "DIRECT";

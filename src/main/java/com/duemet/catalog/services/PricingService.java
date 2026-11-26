@@ -85,7 +85,7 @@ public class PricingService {
             LocalDateTime end) {
         AppliedRule applied = resolveRule(dayRules, start.toLocalTime(), end.toLocalTime());
         BigDecimal multiplier = applied == null ? BigDecimal.ONE : applied.multiplier();
-        String currency = service.getCurrency() == null ? "USD" : service.getCurrency();
+        String currency = service.getCurrency() == null ? "PKR" : service.getCurrency();
         BigDecimal total = unitPrice.multiply(multiplier).setScale(2, RoundingMode.HALF_UP);
         PricingKind kind = kindFor(multiplier);
         String label = applied == null ? null : displayLabel(applied.rule(), multiplier, kind);

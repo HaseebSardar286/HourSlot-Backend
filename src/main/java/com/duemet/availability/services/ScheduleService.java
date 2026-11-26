@@ -45,6 +45,46 @@ public class ScheduleService {
         this.staffTimeOffRepository = staffTimeOffRepository;
     }
 
+    /**
+     * Hours for one calendar date: a rota change for that day (staff_shifts) wins over the weekly hours.
+     * A day marked off is returned as closed; a changed shift keeps the weekly breaks that fall inside it.
+     */
+    public Optional<DayHours> resolveDayHours(Branch branch, Staff staff, LocalDate date) {
+        int dayOfWeek = date.getDayOfWeek().getValue();
+        Optional<DayHours> weekly = resolveDayHours(branch, staff, dayOfWeek);
+        if (staff == null || staff.getId() == null || jdbc == null) {
+            return weekly;
+        }
+        List<java.util.Map<String, Object>> rows = jdbc.jdbc().queryForList(
+                "SELECT start_time, end_time, is_off FROM staff_shifts WHERE staff_id = :s AND shift_date = :d",
+                java.util.Map.of("s", staff.getId(), "d", date));
+        if (rows.isEmpty()) {
+            return weekly;
+        }
+        java.util.Map<String, Object> row = rows.get(0);
+        int step = weekly.map(DayHours::getSlotStepMinutes).orElse(30);
+        if (Boolean.TRUE.equals(row.get("is_off"))) {
+            return Optional.of(new DayHours(null, "SHIFT", dayOfWeek, null, null, true, step, new ArrayList<>(), new ArrayList<>()));
+        }
+        LocalTime start = ((java.sql.Time) row.get("start_time")).toLocalTime();
+        LocalTime end = ((java.sql.Time) row.get("end_time")).toLocalTime();
+        List<TimeWindow> breaks = new ArrayList<>();
+        weekly.ifPresent(w -> {
+            if (w.getBreaks() != null) {
+                for (TimeWindow b : w.getBreaks()) {
+                    if (b.getStartTime() != null && !b.getStartTime().isBefore(start) && !b.getEndTime().isAfter(end)) {
+                        breaks.add(b);
+                    }
+                }
+            }
+        });
+        List<TimeWindow> intervals = new ArrayList<>(List.of(new TimeWindow(start, end)));
+        return Optional.of(new DayHours(null, "SHIFT", dayOfWeek, start, end, false, step, intervals, breaks));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.duemet.shared.jdbc.JdbcSupport jdbc;
+
     public Optional<DayHours> resolveDayHours(Branch branch, Staff staff, int dayOfWeek) {
         if (staff != null) {
             Optional<StaffWorkingHour> staffHours = staffWorkingHourRepository.findByStaffAndDayOfWeek(staff, dayOfWeek);

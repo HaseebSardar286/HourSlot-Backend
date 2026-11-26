@@ -19,13 +19,28 @@ import java.util.List;
 public class BookingReminderJob {
     private static final Logger log = LogManager.getLogger(BookingReminderJob.class);
 
+    private static final java.time.format.DateTimeFormatter WHEN =
+            java.time.format.DateTimeFormatter.ofPattern("EEE d MMM, h:mm a", java.util.Locale.ENGLISH);
+
     private final BookingRepository bookingRepository;
     private final NotificationService notificationService;
+    private final com.duemet.notification.repository.NotificationRepository notificationRepository;
+    private final com.duemet.notification.services.MailService mailService;
 
-    public BookingReminderJob(BookingRepository bookingRepository, NotificationService notificationService) {
+    public BookingReminderJob(BookingRepository bookingRepository, NotificationService notificationService,
+                              com.duemet.notification.repository.NotificationRepository notificationRepository,
+                              com.duemet.notification.services.MailService mailService) {
         this.bookingRepository = bookingRepository;
         this.notificationService = notificationService;
+        this.notificationRepository = notificationRepository;
+        this.mailService = mailService;
     }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.duemet.frontdesk.OpsSupport ops;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.duemet.frontdesk.AttendanceService attendanceService;
 
     @Scheduled(cron = "${duemet.reminders.cron:0 */15 * * * *}")
     public void sendReminders() {
@@ -51,13 +66,41 @@ public class BookingReminderJob {
                 bookings.add(b);
             }
         }
+        java.util.Map<Long, com.duemet.frontdesk.OpsSupport.Settings> settingsCache = new java.util.HashMap<>();
         for (Booking booking : bookings) {
             User customer = booking.getCustomerUser();
             if (customer == null || customer.getId() == null) {
                 continue;
             }
+            // Each business chooses which reminders go out and whether customers are asked to confirm.
+            com.duemet.frontdesk.OpsSupport.Settings settings = com.duemet.frontdesk.OpsSupport.Settings.DEFAULTS;
+            Long businessId = booking.resolvedBusiness() == null ? null : booking.resolvedBusiness().getId();
+            if (ops != null && businessId != null) {
+                settings = settingsCache.computeIfAbsent(businessId, ops::settings);
+            }
+            if ("REMINDER_24H".equals(eventType) ? !settings.reminder24h() : !settings.reminder2h()) {
+                continue;
+            }
             String code = booking.getPublicCode() == null ? "#" + booking.getId() : booking.getPublicCode();
-            notificationService.notify(customer, eventType, title, message + " (" + code + ")", booking.getId());
+            // The job windows overlap, so only email when this reminder has not been recorded yet.
+            boolean firstTime = !notificationRepository.existsEvent(customer.getId(), eventType, booking.getId());
+            boolean ask = settings.askConfirmation() && attendanceService != null;
+            notificationService.notify(customer, eventType, title,
+                    message + " (" + code + ")" + (ask ? " Open the booking to confirm you're coming." : ""), booking.getId());
+            if (firstTime && "REMINDER_24H".equals(eventType) && customer.getEmail() != null) {
+                try {
+                    mailService.sendBookingReminderEmail(
+                            customer.getEmail(),
+                            customer.getFirstName(),
+                            booking.getService() == null ? "appointment" : booking.getService().getName(),
+                            booking.getBookingTime().format(WHEN),
+                            booking.getBranch() == null ? "" : booking.getBranch().getName(),
+                            code,
+                            ask ? attendanceService.tokenFor(booking.getId()) : null);
+                } catch (Exception ex) {
+                    log.warn("Reminder email failed for booking {}: {}", booking.getId(), ex.getMessage());
+                }
+            }
         }
         if (!bookings.isEmpty()) {
             log.info("Sent {} reminders for {}", bookings.size(), eventType);

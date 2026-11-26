@@ -28,13 +28,13 @@ public class SystemSettingService {
         body.put("defaultCommissionRate", 0.0);
         body.put("supportedCurrencies", readString("supported_currencies", "USD,PKR,AED,EUR,GBP"));
         body.put("registrationOpen", readBoolean("registration_open", true));
-        body.put("defaultCurrency", readString("default_currency", "USD"));
+        body.put("defaultCurrency", readString("default_currency", "PKR"));
         return body;
     }
 
     public String defaultCurrency() {
-        String value = readString("default_currency", "USD");
-        return value == null || value.isBlank() ? "USD" : value.trim().toUpperCase();
+        String value = readString("default_currency", "PKR");
+        return value == null || value.isBlank() ? "PKR" : value.trim().toUpperCase();
     }
 
     public String supportedCurrencyCodes() {

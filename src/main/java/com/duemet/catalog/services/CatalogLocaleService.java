@@ -46,10 +46,11 @@ public class CatalogLocaleService {
         return resolveCurrency(business.getOrganization());
     }
 
+    /**
+     * A business prices everything in its organisation's currency. Whatever a form sends is ignored, so a
+     * service or package can never end up in a different currency from the rest of the business.
+     */
     public String normalizeCurrency(String currency, Business business) {
-        if (currency != null && !currency.isBlank()) {
-            return currency.trim().toUpperCase(Locale.ROOT);
-        }
         return resolveCurrency(business);
     }
 

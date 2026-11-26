@@ -28,8 +28,8 @@ public class Organization {
 
     private String stripeConnectAccountId;
 
-    @Builder.Default
-    private String defaultCurrency = "USD";
+    // No built-in value: an id-only stub must read as "not loaded", so the real currency gets fetched.
+    private String defaultCurrency;
 
     private String countryCode;
 
@@ -59,7 +59,7 @@ public class Organization {
             this.status = "ACTIVE";
         }
         if (this.defaultCurrency == null) {
-            this.defaultCurrency = "USD";
+            this.defaultCurrency = "PKR";
         }
     }
 

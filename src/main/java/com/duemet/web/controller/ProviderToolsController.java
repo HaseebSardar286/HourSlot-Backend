@@ -174,7 +174,7 @@ public class ProviderToolsController {
 
     /** Business the user owns or manages; staff members cannot change settings. */
     private Business ownedBusiness(CustomUserDetails userDetails) {
-        return businessRepository.findFirstByMemberUserId(userDetails.getId())
+        return businessRepository.findFirstManagedByUserId(userDetails.getId())
                 .orElseThrow(() -> new SecurityException("Only the business owner can change this."));
     }
 }

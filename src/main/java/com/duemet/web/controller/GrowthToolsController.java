@@ -34,6 +34,9 @@ public class GrowthToolsController {
     private final BusinessRepository businessRepository;
     private final ServiceRepository serviceRepository;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.duemet.frontdesk.FrontDeskService frontDesk;
+
     public GrowthToolsController(BusinessInsightsService insightsService,
                                  CustomerRecordsService customerRecordsService,
                                  PromoCodeService promoCodeService,
@@ -159,7 +162,7 @@ public class GrowthToolsController {
 
     /** Customer checks a code before confirming; price comes from the service, never from the client. */
     @GetMapping("/api/customer/promo-check")
-    @PreAuthorize("hasRole('CUSTOMER')")
+    @PreAuthorize("hasAnyRole('CUSTOMER', 'BUSINESS_OWNER')")
     public ResponseEntity<?> promoCheck(@RequestParam Long businessId, @RequestParam Long serviceId,
                                         @RequestParam String code,
                                         @AuthenticationPrincipal CustomUserDetails userDetails) {
@@ -214,7 +217,17 @@ public class GrowthToolsController {
     public ResponseEntity<?> publicQueue(@PathVariable String slug) {
         Business business = businessRepository.findBySlug(slug)
                 .orElseThrow(() -> new RuntimeException("Business not found."));
-        return ResponseEntity.ok(queueService.publicBoard(business.getId(), business.getName()));
+        Map<String, Object> board = new java.util.LinkedHashMap<>(queueService.publicBoard(business.getId(), business.getName()));
+        // Wait for someone joining now, from the front-desk planner (staff hours, bookings, people ahead).
+        try {
+            @SuppressWarnings("unchecked")
+            var options = (List<Map<String, Object>>) frontDesk.suggest(business.getId(), null, null, null).get("options");
+            options.stream().filter(o -> Boolean.TRUE.equals(o.get("available"))).findFirst()
+                    .ifPresent(o -> board.put("estimatedWaitMinutes", o.get("waitMinutes")));
+        } catch (RuntimeException ignored) {
+            // keep the average-based estimate
+        }
+        return ResponseEntity.ok(board);
     }
 
     private static LocalDateTime parse(String value) {
@@ -231,7 +244,7 @@ public class GrowthToolsController {
 
     /** Business the user owns — for money and marketing settings. */
     private Business ownedBusiness(CustomUserDetails userDetails) {
-        return businessRepository.findFirstByMemberUserId(userDetails.getId())
+        return businessRepository.findFirstManagedByUserId(userDetails.getId())
                 .orElseThrow(() -> new SecurityException("Only the business owner can see this."));
     }
 }

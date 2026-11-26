@@ -26,14 +26,43 @@ import java.util.concurrent.ConcurrentHashMap;
 public class AuthRateLimitFilter extends OncePerRequestFilter {
 
     private static final int MAX_REQUESTS = 20;
+    private static final int MAX_WRITES = 30;
+    private static final int MAX_MENTION_SEARCH = 60;
     private static final long WINDOW_MS = 60_000L;
 
     private final Map<String, Deque<Long>> hitsByIp = new ConcurrentHashMap<>();
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
+        return group(request) == null;
+    }
+
+    /** Which limit applies: sign-in, uploads and community writes, or mention search; null = not limited. */
+    private static String group(HttpServletRequest request) {
         String path = request.getRequestURI();
-        return path == null || !path.startsWith("/api/auth/");
+        if (path == null) {
+            return null;
+        }
+        if (path.startsWith("/api/auth/")) {
+            return "auth";
+        }
+        if (path.startsWith("/api/community/mentions")) {
+            return "mentions";
+        }
+        boolean write = "POST".equalsIgnoreCase(request.getMethod()) || "PUT".equalsIgnoreCase(request.getMethod());
+        if (write && (path.startsWith("/api/community/")
+                || path.contains("/upload") || path.endsWith("/media") || path.contains("/documents"))) {
+            return "writes";
+        }
+        return null;
+    }
+
+    private static int limitFor(String group) {
+        return switch (group) {
+            case "writes" -> MAX_WRITES;
+            case "mentions" -> MAX_MENTION_SEARCH;
+            default -> MAX_REQUESTS;
+        };
     }
 
     @Override
@@ -41,16 +70,17 @@ public class AuthRateLimitFilter extends OncePerRequestFilter {
             HttpServletRequest request,
             HttpServletResponse response,
             FilterChain filterChain) throws ServletException, IOException {
-        String ip = clientIp(request);
+        String group = group(request);
+        String ip = group + ":" + clientIp(request);
         long now = Instant.now().toEpochMilli();
         Deque<Long> hits = hitsByIp.computeIfAbsent(ip, k -> new ArrayDeque<>());
 
         synchronized (hits) {
             prune(hits, now);
-            if (hits.size() >= MAX_REQUESTS) {
+            if (hits.size() >= limitFor(group)) {
                 response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
                 response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-                response.getWriter().write("{\"message\":\"Too many auth requests. Try again in a minute.\"}");
+                response.getWriter().write("{\"message\":\"Too many requests. Try again in a minute.\"}");
                 return;
             }
             hits.addLast(now);

@@ -25,7 +25,7 @@ public class SubscriptionPlan {
     private BigDecimal price;
 
     @Builder.Default
-    private String currency = "USD";
+    private String currency = "PKR";
 
     private String stripePriceId;
 
