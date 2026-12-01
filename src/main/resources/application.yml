@@ -63,6 +63,10 @@ app:
   # Zone the JVM runs in; booking wall-clock times are interpreted in this zone.
   timezone: ${APP_TIMEZONE:Asia/Karachi}
   frontend-base-url: ${FRONTEND_BASE_URL:http://localhost:3000}
+  # Sender shown on outgoing email: "Duemet <address>". Address defaults to MAIL_USERNAME.
+  mail:
+    from-name: ${MAIL_FROM_NAME:Duemet}
+    from-address: ${MAIL_FROM_ADDRESS:}
   # Duemet never collects money on the platform. Businesses pay plan invoices into this account directly.
   billing:
     company-name: ${DUEMET_COMPANY_NAME:Duemet}

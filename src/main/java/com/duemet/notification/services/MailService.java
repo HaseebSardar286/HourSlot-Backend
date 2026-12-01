@@ -21,7 +21,15 @@ public class MailService {
     private String frontendBaseUrl;
 
     @Value("${spring.mail.username:}")
-    private String mailFrom;
+    private String mailUsername;
+
+    /** Sender address shown to recipients; defaults to the SMTP login. */
+    @Value("${app.mail.from-address:}")
+    private String mailFromAddress;
+
+    /** Sender name shown in the inbox instead of the bare address. */
+    @Value("${app.mail.from-name:Duemet}")
+    private String mailFromName;
 
     /** Escape user/provider-controlled text before placing it in an HTML email. */
     private static String e(String value) {
@@ -38,8 +46,15 @@ public class MailService {
         try {
             MimeMessage message = mailSender.createMimeMessage();
             MimeMessageHelper helper = new MimeMessageHelper(message, true, "UTF-8");
-            if (mailFrom != null && !mailFrom.isBlank()) {
-                helper.setFrom(mailFrom.trim());
+            String fromAddress = mailFromAddress != null && !mailFromAddress.isBlank() ? mailFromAddress.trim()
+                    : mailUsername != null ? mailUsername.trim() : "";
+            if (!fromAddress.isBlank()) {
+                String name = mailFromName == null ? "" : mailFromName.trim();
+                if (name.isBlank()) {
+                    helper.setFrom(fromAddress);
+                } else {
+                    helper.setFrom(fromAddress, name);
+                }
             }
             helper.setTo(to);
             helper.setSubject(subject);
