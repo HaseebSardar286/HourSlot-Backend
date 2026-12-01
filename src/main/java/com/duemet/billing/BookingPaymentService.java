@@ -38,6 +38,12 @@ public class BookingPaymentService {
     /** Methods a customer pays from a distance, then proves with a screenshot. */
     public static final Set<String> REMOTE_METHODS = Set.of("JAZZCASH", "EASYPAISA", "BANK_TRANSFER", "RAAST", "OTHER");
     public static final Set<String> TRANSFER_MODES = Set.of("OFF", "OPTIONAL", "REQUIRED");
+
+    /** Platform switch for "pay now" when booking. Off: every booking is pay at the venue. */
+    @org.springframework.beans.factory.annotation.Value("${duemet.payments.online-enabled:false}")
+    private boolean onlineEnabled;
+
+    public boolean onlineEnabled() { return onlineEnabled; }
     /** Payments a customer may report for one booking (stops endless re-uploads). */
     static final int MAX_CUSTOMER_UPLOADS = 5;
     private static final DateTimeFormatter WHEN = DateTimeFormatter.ofPattern("EEE d MMM yyyy, h:mm a", Locale.ENGLISH);
@@ -169,7 +175,8 @@ public class BookingPaymentService {
                 "SELECT transfer_mode, pay_window_minutes FROM business_payment_settings WHERE business_id = :b",
                 jdbc.params().addValue("b", businessId));
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("transferMode", rows.isEmpty() ? "OPTIONAL" : rows.get(0).get("transfer_mode"));
+        out.put("transferMode", !onlineEnabled ? "OFF" : rows.isEmpty() ? "OPTIONAL" : rows.get(0).get("transfer_mode"));
+        out.put("onlineEnabled", onlineEnabled);
         out.put("payWindowMinutes", rows.isEmpty() ? 60 : rows.get(0).get("pay_window_minutes"));
         return out;
     }
@@ -179,6 +186,9 @@ public class BookingPaymentService {
         String mode = str(body.get("transferMode")) == null ? "OPTIONAL" : str(body.get("transferMode")).trim().toUpperCase(Locale.ROOT);
         if (!TRANSFER_MODES.contains(mode)) {
             throw new IllegalArgumentException("Choose off, optional or required.");
+        }
+        if (!onlineEnabled && !"OFF".equals(mode)) {
+            throw new IllegalArgumentException("Online payment is turned off for now. Customers pay at the venue.");
         }
         int window = body.get("payWindowMinutes") instanceof Number n ? n.intValue() : 60;
         if (window < 15 || window > 1440) {
@@ -204,7 +214,7 @@ public class BookingPaymentService {
     public Map<String, Object> bookingOptions(Long businessId) {
         Map<String, Object> s = settings(businessId);
         boolean hasAccounts = !remoteMethods(businessId).isEmpty();
-        String mode = hasAccounts ? String.valueOf(s.get("transferMode")) : "OFF";
+        String mode = onlineEnabled && hasAccounts ? String.valueOf(s.get("transferMode")) : "OFF";
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("transferAvailable", !"OFF".equals(mode));
         out.put("transferRequired", "REQUIRED".equals(mode));

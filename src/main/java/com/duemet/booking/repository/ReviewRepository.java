@@ -80,6 +80,24 @@ public class ReviewRepository {
         return reviews;
     }
 
+    /** Visible-review totals per business: average stars, count, and how many have a written comment. */
+    public record ReviewStats(double average, int count, int withComment) {}
+
+    public Map<Long, ReviewStats> statsByBusiness() {
+        Map<Long, ReviewStats> out = new LinkedHashMap<>();
+        jdbc.jdbc().query("""
+                SELECT business_id, AVG(rating)::float8 AS avg_rating, COUNT(*) AS n,
+                       COUNT(*) FILTER (WHERE comment IS NOT NULL AND LENGTH(TRIM(comment)) >= 10) AS n_comment
+                FROM reviews
+                WHERE deleted_at IS NULL AND is_visible = TRUE
+                GROUP BY business_id
+                """, rs -> {
+            out.put(rs.getLong("business_id"),
+                    new ReviewStats(rs.getDouble("avg_rating"), rs.getInt("n"), rs.getInt("n_comment")));
+        });
+        return out;
+    }
+
     public boolean existsByBooking(Booking booking) {
         if (booking == null || booking.getId() == null) {
             return false;

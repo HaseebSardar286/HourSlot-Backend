@@ -91,13 +91,94 @@ public class DiscoveryController {
             @RequestParam(required = false) String serviceMode,
             @RequestParam(required = false) String listingMode,
             @RequestParam(required = false) Boolean verified,
-            @RequestParam(required = false) Long geoAreaId) {
+            @RequestParam(required = false) Long geoAreaId,
+            @RequestParam(required = false) String sort) {
         if (!Double.isFinite(lat) || !Double.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
             return ResponseEntity.badRequest().body(java.util.Map.of("message", "Invalid coordinates."));
         }
         // Cap the search radius (metres) so one request cannot scan the whole table.
         double boundedRadius = Double.isFinite(radius) ? Math.min(Math.max(radius, 100), 100_000) : 50_000;
-        return ResponseEntity.ok(findNearby(lat, lon, boundedRadius, q, serviceMode, listingMode, verified, geoAreaId));
+        List<DiscoverBranchResponse> list = withReviewStats(
+                findNearby(lat, lon, boundedRadius, q, serviceMode, listingMode, verified, geoAreaId));
+        if ("distance".equalsIgnoreCase(sort)) {
+            list.sort(java.util.Comparator.comparing(
+                    (DiscoverBranchResponse d) -> d.getDistanceMeters() == null ? Double.MAX_VALUE : d.getDistanceMeters()));
+        }
+        return ResponseEntity.ok(list);
+    }
+
+    /**
+     * "Best": every bookable business, anywhere (no radius), ranked by its Duemet reviews.
+     * Businesses with no reviews yet come last, newest-first order kept.
+     */
+    @GetMapping("/top")
+    @Transactional(readOnly = true)
+    public ResponseEntity<?> topRated(
+            @RequestParam(required = false) String q,
+            @RequestParam(required = false) String serviceMode,
+            @RequestParam(required = false) String listingMode,
+            @RequestParam(required = false) Boolean verified,
+            @RequestParam(required = false) Long geoAreaId,
+            @RequestParam(required = false) Double lat,
+            @RequestParam(required = false) Double lon,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "60") int size) {
+        List<DiscoverBranchResponse> all = withReviewStats(
+                search(q == null ? "" : q, serviceMode, listingMode, verified, geoAreaId));
+        if (lat != null && lon != null && Double.isFinite(lat) && Double.isFinite(lon)) {
+            for (DiscoverBranchResponse d : all) {
+                if (d.getLatitude() != null && d.getLongitude() != null
+                            && (Math.abs(d.getLatitude()) >= 0.0001 || Math.abs(d.getLongitude()) >= 0.0001)) {
+                    d.setDistanceMeters(haversineMeters(lat, lon, d.getLatitude(), d.getLongitude()));
+                }
+            }
+        }
+        all.sort(java.util.Comparator
+                .comparing((DiscoverBranchResponse d) -> d.getBusiness() == null || d.getBusiness().getScore() == null
+                        ? -1.0 : d.getBusiness().getScore())
+                .reversed()
+                .thenComparing(d -> d.getBusiness() == null ? 0 : -d.getBusiness().getReviewCount()));
+        int safeSize = Math.min(Math.max(size, 1), 100);
+        int from = Math.max(page, 0) * safeSize;
+        List<DiscoverBranchResponse> slice = from >= all.size()
+                ? List.of()
+                : all.subList(from, Math.min(all.size(), from + safeSize));
+        return ResponseEntity.ok(Map.of(
+                "items", slice,
+                "total", all.size(),
+                "page", Math.max(page, 0),
+                "size", safeSize));
+    }
+
+    /** Adds Duemet review totals, the "Best" score to each listing. */
+    private List<DiscoverBranchResponse> withReviewStats(List<DiscoverBranchResponse> list) {
+        List<DiscoverBranchResponse> out = new ArrayList<>(list);
+        if (out.isEmpty()) {
+            return out;
+        }
+        Map<Long, ReviewRepository.ReviewStats> stats = reviewRepository.statsByBusiness();
+        long totalReviews = 0;
+        double totalStars = 0;
+        for (ReviewRepository.ReviewStats s : stats.values()) {
+            totalReviews += s.count();
+            totalStars += s.average() * s.count();
+        }
+        double platformAverage = totalReviews == 0 ? 4.0 : totalStars / totalReviews;
+        for (DiscoverBranchResponse d : out) {
+            DiscoverBusinessResponse b = d.getBusiness();
+            if (b == null || b.getId() == null) {
+                continue;
+            }
+            ReviewRepository.ReviewStats s = stats.get(b.getId());
+            if (s != null && s.count() > 0) {
+                b.setAverageRating(Math.round(s.average() * 10) / 10.0);
+                b.setReviewCount(s.count());
+                b.setCommentCount(s.withComment());
+                b.setScore(com.duemet.booking.services.ProviderRanking.score(
+                        s.average(), s.count(), s.withComment(), platformAverage));
+            }
+        }
+        return out;
     }
 
     @GetMapping("/search")
@@ -424,8 +505,7 @@ public class DiscoveryController {
         dto.setLongitude(branch.getLongitude());
         dto.setBusiness(businessDto);
 
-        if (userLat != null && userLon != null
-                && branch.getLatitude() != null && branch.getLongitude() != null) {
+        if (userLat != null && userLon != null && isRealBranchPin(branch)) {
             dto.setDistanceMeters(haversineMeters(userLat, userLon, branch.getLatitude(), branch.getLongitude()));
         }
         return dto;

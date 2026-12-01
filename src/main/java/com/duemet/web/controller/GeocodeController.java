@@ -51,12 +51,14 @@ public class GeocodeController {
     private String frontendBaseUrl;
 
     @GetMapping(produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<String> search(@RequestParam("q") String query) {
+    public ResponseEntity<String> search(@RequestParam("q") String query,
+                                         @RequestParam(value = "limit", defaultValue = "1") int limit) {
+        int n = Math.min(Math.max(limit, 1), 6);
         String q = query == null ? "" : query.trim();
         if (q.length() < 3 || q.length() > 200) {
             return ResponseEntity.badRequest().body("[]");
         }
-        String key = q.toLowerCase(Locale.ROOT);
+        String key = n + "|" + q.toLowerCase(Locale.ROOT);
         String cached = cache.get(key);
         if (cached != null) {
             return ResponseEntity.ok(cached);
@@ -80,7 +82,7 @@ public class GeocodeController {
             }
             lastCallAt = System.currentTimeMillis();
             try {
-                String url = baseUrl + "/search?format=json&limit=1&q=" + URLEncoder.encode(q, StandardCharsets.UTF_8);
+                String url = baseUrl + "/search?format=json&accept-language=en&limit=" + n + "&q=" + URLEncoder.encode(q, StandardCharsets.UTF_8);
                 HttpResponse<String> res = http.send(HttpRequest.newBuilder(URI.create(url))
                         .timeout(Duration.ofSeconds(8))
                         .header("User-Agent", "Duemet-Geocoder/1.0 (" + frontendBaseUrl + ")")

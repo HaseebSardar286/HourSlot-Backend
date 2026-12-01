@@ -35,6 +35,11 @@ public class DiscoverBranchResponse {
         private Boolean isOnline;
         private CategorySummary primaryCategory;
         private double rating;
+        /** Duemet reviews: average stars, how many, and the ranking score used by "Best". */
+        private Double averageRating;
+        private int reviewCount;
+        private int commentCount;
+        private Double score;
     }
 
     @Data
