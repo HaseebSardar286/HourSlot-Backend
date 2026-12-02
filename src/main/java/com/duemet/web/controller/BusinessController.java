@@ -70,6 +70,10 @@ import java.util.Map;
 @RequestMapping("/api/business")
 public class BusinessController {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.duemet.organization.services.PlanCatalogService planCatalogService;
+
+
     @Autowired
     private BusinessRepository businessRepository;
 
@@ -354,38 +358,21 @@ public class BusinessController {
         User user = userRepository.findById(userDetails.getId()).orElseThrow();
         Organization organization = tenancyService.requireOrganizationForUser(user);
         EntitlementService.OwnerPlanSnapshot current = entitlementService.snapshot(organization);
-        List<Map<String, Object>> plans = subscriptionPlanRepository.findByActiveTrueOrderBySortOrderAsc().stream()
-                .map(plan -> {
-                    Map<String, Object> row = new LinkedHashMap<>();
-                    row.put("code", plan.getCode());
-                    row.put("name", plan.getName());
-                    row.put("price", plan.getPrice());
-                    row.put("currency", plan.getCurrency());
-                    row.put("billingInterval", plan.getBillingInterval());
-                    row.put("sortOrder", plan.getSortOrder());
-                    row.put("features", plan.getFeatures());
-                    Map<String, Object> entitlements = new LinkedHashMap<>();
-                    for (PlanEntitlement pe : planEntitlementRepository.findByPlan(plan)) {
-                        Object value = pe.getValue();
-                        if ("BOOL".equalsIgnoreCase(pe.getValueType()) || "BOOLEAN".equalsIgnoreCase(pe.getValueType())) {
-                            value = Boolean.parseBoolean(pe.getValue());
-                        } else if ("INT".equalsIgnoreCase(pe.getValueType()) || "INTEGER".equalsIgnoreCase(pe.getValueType())) {
-                            try {
-                                value = Integer.parseInt(pe.getValue().trim());
-                            } catch (NumberFormatException ignored) {
-                                value = 0;
-                            }
-                        }
-                        entitlements.put(pe.getEntitlementCode(), value);
-                    }
-                    row.put("entitlements", entitlements);
-                    row.put("current", plan.getCode().equals(current.getPlanCode()));
+        // Plans and their values come straight from the admin-edited catalogue.
+        List<Map<String, Object>> plans = planCatalogService.plans(false).stream()
+                .map(p -> {
+                    Map<String, Object> row = new LinkedHashMap<>(p);
+                    row.remove("subscribers");
+                    row.remove("safepayPlanId");
+                    row.put("entitlements", p.get("values"));
+                    row.put("current", String.valueOf(p.get("code")).equals(current.getPlanCode()));
                     return row;
                 })
                 .toList();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("current", current);
         body.put("plans", plans);
+        body.put("features", planCatalogService.features(true));
         body.put("billingNote", "Prices are per month in PKR. Pay Duemet directly by bank or wallet; your plan switches on when we confirm the payment.");
         return ResponseEntity.ok(body);
     }

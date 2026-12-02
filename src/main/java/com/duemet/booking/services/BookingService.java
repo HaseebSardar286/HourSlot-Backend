@@ -58,6 +58,9 @@ public class BookingService {
     private BookingRepository bookingRepository;
 
     @Autowired
+    private com.duemet.organization.services.BookingQuotaService bookingQuota;
+
+    @Autowired
     private UserRepository userRepository;
 
     @Autowired
@@ -227,6 +230,11 @@ public class BookingService {
             throw new RuntimeException("This listing is no longer available for booking.");
         }
 
+        // Monthly booking limit: online bookings stop at the limit; the owner can always add bookings by hand.
+        // Recurring and quote bookings come from the customer, so they count as online.
+        boolean customerInitiated = visit == null || visit.bookedByCustomer();
+        bookingQuota.checkBeforeBooking(business.getOrganization(), customerInitiated);
+
         Staff staff = null;
         if (staffId != null) {
             staff = staffRepository.findById(staffId)
@@ -252,6 +260,7 @@ public class BookingService {
             }
         }
         Booking saved = bookingRepository.save(booking);
+        bookingQuota.afterBooking(business.getOrganization());
         BookingVisit savedVisit = bookingVisitRepository.findByBookingId(saved.getId()).orElse(null);
         if (savedVisit != null && savedVisit.getAddressText() != null) {
             // Home visits are tracked as jobs (on the way, arrived, done, paid), like quote-request jobs.

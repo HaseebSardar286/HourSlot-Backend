@@ -37,6 +37,9 @@ public class GrowthToolsController {
     @org.springframework.beans.factory.annotation.Autowired
     private com.duemet.frontdesk.FrontDeskService frontDesk;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.duemet.organization.services.EntitlementService entitlements;
+
     public GrowthToolsController(BusinessInsightsService insightsService,
                                  CustomerRecordsService customerRecordsService,
                                  PromoCodeService promoCodeService,
@@ -92,6 +95,7 @@ public class GrowthToolsController {
     public ResponseEntity<?> addNote(@PathVariable Long customerId, @RequestBody NoteBody body,
                                      @AuthenticationPrincipal CustomUserDetails userDetails) {
         Business business = workBusiness(userDetails);
+        entitlements.requireFeatureForBusiness(business.getId(), com.duemet.organization.services.EntitlementService.CUSTOMER_RECORDS, "customer records");
         customerRecordsService.addNote(business.getId(), customerId, userDetails.getId(), body.getNote());
         return ResponseEntity.ok(customerRecordsService.detail(business.getId(), customerId));
     }
@@ -113,8 +117,9 @@ public class GrowthToolsController {
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<?> setTags(@PathVariable Long customerId, @RequestBody TagsBody body,
                                      @AuthenticationPrincipal CustomUserDetails userDetails) {
-        return ResponseEntity.ok(Map.of("tags",
-                customerRecordsService.setTags(workBusiness(userDetails).getId(), customerId, body.getTags())));
+        Long businessId = workBusiness(userDetails).getId();
+        entitlements.requireFeatureForBusiness(businessId, com.duemet.organization.services.EntitlementService.CUSTOMER_RECORDS, "customer records");
+        return ResponseEntity.ok(Map.of("tags", customerRecordsService.setTags(businessId, customerId, body.getTags())));
     }
 
     // ---- Promo codes ---------------------------------------------------------------------------------
@@ -142,6 +147,7 @@ public class GrowthToolsController {
     @PreAuthorize("isAuthenticated()")
     public ResponseEntity<?> createPromo(@RequestBody PromoBody body,
                                          @AuthenticationPrincipal CustomUserDetails userDetails) {
+        entitlements.requireFeatureForBusiness(ownedBusiness(userDetails).getId(), com.duemet.organization.services.EntitlementService.PROMO_CODES, "promo codes");
         return ResponseEntity.ok(promoCodeService.create(ownedBusiness(userDetails).getId(), body.getCode(),
                 body.getDiscountType(), body.getDiscountValue(), body.getMinAmount(), parse(body.getValidFrom()),
                 parse(body.getValidUntil()), body.getMaxUses(), body.getPerCustomerLimit()));
@@ -156,6 +162,9 @@ public class GrowthToolsController {
             case "deactivate" -> false;
             default -> throw new IllegalArgumentException("Use activate or deactivate.");
         };
+        if (active) {
+            entitlements.requireFeatureForBusiness(ownedBusiness(userDetails).getId(), com.duemet.organization.services.EntitlementService.PROMO_CODES, "promo codes");
+        }
         promoCodeService.setActive(ownedBusiness(userDetails).getId(), id, active);
         return ResponseEntity.ok(Map.of("active", active));
     }

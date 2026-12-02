@@ -80,6 +80,9 @@ public class SupportTicketService {
         return out;
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.duemet.organization.services.EntitlementService entitlements;
+
     @Transactional
     public Map<String, Object> open(Long userId, Long businessId, Map<String, Object> body) {
         String category = pick(body.get("category"), CATEGORIES, "OTHER");
@@ -89,17 +92,23 @@ public class SupportTicketService {
             throw new IllegalArgumentException("Add a subject and describe the problem.");
         }
         String number = support.nextNumber("support_ticket_seq", "SUP");
+        // Plan feature "priority_support": tickets jump the admin queue (the admin list sorts by priority).
+        boolean priorityPlan = businessId != null && entitlements != null
+                && entitlements.allowsForBusiness(businessId, com.duemet.organization.services.EntitlementService.PRIORITY_SUPPORT);
+        boolean moneyTopic = "PAYMENT".equals(category) || "SUBSCRIPTION".equals(category);
+        String priority = priorityPlan ? (moneyTopic ? "URGENT" : "HIGH") : moneyTopic ? "HIGH" : "NORMAL";
         Long id = jdbc.insert("""
                 INSERT INTO support_tickets (ticket_number, user_id, business_id, category, subject, status, priority,
                                              related_type, related_id)
                 VALUES (:n, :u, :b, :c, :s, 'OPEN', :pr, :rt, :ri) RETURNING id
                 """, jdbc.params().addValue("n", number).addValue("u", userId).addValue("b", businessId)
                 .addValue("c", category).addValue("s", subject)
-                .addValue("pr", "PAYMENT".equals(category) || "SUBSCRIPTION".equals(category) ? "HIGH" : "NORMAL")
+                .addValue("pr", priority)
                 .addValue("rt", BillingSupport.trimmed(str(body.get("relatedType")), 32))
                 .addValue("ri", body.get("relatedId") instanceof Number n ? n.longValue() : null));
         addMessage(id, userId, false, message);
-        support.notifyUsers(support.superAdminIds(), "SUPPORT_TICKET_OPENED", "New support ticket " + number,
+        support.notifyUsers(support.superAdminIds(), "SUPPORT_TICKET_OPENED",
+                (priorityPlan ? "Priority ticket " : "New support ticket ") + number,
                 category.charAt(0) + category.substring(1).toLowerCase() + ": " + subject, id);
         return get(id, userId, false);
     }
