@@ -200,6 +200,7 @@ public class BookingController {
 
             return ResponseEntity.ok(booking);
         } catch (com.duemet.shared.exception.BookingConflictException
+                 | com.duemet.shared.exception.PlanLimitException
                  | org.springframework.dao.DataAccessException e) {
             // Let GlobalExceptionHandler map these (409 SLOT_UNAVAILABLE etc.) without leaking SQL text.
             throw e;
@@ -610,6 +611,7 @@ public class BookingController {
             }
             return ResponseEntity.ok(booking);
         } catch (com.duemet.shared.exception.BookingConflictException
+                 | com.duemet.shared.exception.PlanLimitException
                  | org.springframework.dao.DataAccessException e) {
             throw e;
         } catch (java.time.format.DateTimeParseException e) {

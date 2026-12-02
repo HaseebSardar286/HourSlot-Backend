@@ -30,6 +30,16 @@ public class PromoCodeService {
     }
 
     private final JdbcSupport jdbc;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.duemet.organization.services.EntitlementService entitlements;
+
+    /** Promo codes are a plan feature: without it, existing codes stop working at checkout (they are kept). */
+    private void requirePromoPlan(Long businessId) {
+        if (entitlements != null && !entitlements.allowsForBusiness(businessId,
+                com.duemet.organization.services.EntitlementService.PROMO_CODES)) {
+            throw new IllegalArgumentException("This promo code isn't valid right now.");
+        }
+    }
 
     public PromoCodeService(JdbcSupport jdbc) {
         this.jdbc = jdbc;
@@ -94,6 +104,7 @@ public class PromoCodeService {
 
     /** Work out the discount for a customer without using the code. Throws with a customer-friendly reason. */
     public Applied preview(Long businessId, Long customerId, String rawCode, BigDecimal price) {
+        requirePromoPlan(businessId);
         PromoCode promo = findByCode(businessId, normalize(rawCode))
                 .orElseThrow(() -> new IllegalArgumentException("That promo code isn't valid for this provider."));
         LocalDateTime now = LocalDateTime.now();
@@ -131,6 +142,7 @@ public class PromoCodeService {
      */
     @Transactional
     public Applied redeem(Long businessId, Long customerId, String rawCode, BigDecimal price, Long bookingId) {
+        requirePromoPlan(businessId);
         jdbc.count("SELECT COUNT(*) FROM (SELECT pg_advisory_xact_lock(hashtext(:k))) l",
                 jdbc.params().addValue("k", "promo:" + businessId + ":" + normalize(rawCode)));
         Applied applied = preview(businessId, customerId, rawCode, price);

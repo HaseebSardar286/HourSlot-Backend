@@ -41,6 +41,16 @@ public class EntitlementService {
     public static final String HOME_SERVICE = "home_service";
     public static final String MAX_SERVICE_AREAS = "max_service_areas";
     public static final String MAX_QUOTES_MONTHLY = "max_quotes_monthly";
+    public static final String MAX_BOOKINGS_MONTHLY = "max_bookings_monthly";
+    public static final String PROMO_CODES = "promo_codes";
+    public static final String CUSTOMER_RECORDS = "customer_records";
+    public static final String FRONT_DESK = "front_desk";
+    public static final String STAFF_TOOLS = "staff_tools";
+    public static final String FULL_INSIGHTS = "full_insights";
+    public static final String PRIORITY_SUPPORT = "priority_support";
+
+    /** Business time zone for "this month" (all Duemet businesses are in Pakistan today). */
+    public static final java.time.ZoneId BUSINESS_ZONE = java.time.ZoneId.of("Asia/Karachi");
 
     @Data
     @NoArgsConstructor
@@ -55,6 +65,10 @@ public class EntitlementService {
         private Map<String, Object> entitlements;
         private Map<String, Long> usage;
         private Map<String, String> unlocksAt;
+        /** End of the paid period (null on Starter / no end); drives the renewal and grace banner. */
+        private java.time.LocalDateTime periodEnd;
+        /** Days after periodEnd before an unpaid plan drops to Starter. */
+        private int graceDays;
     }
 
     private final SubscriptionPlanRepository subscriptionPlanRepository;
@@ -64,6 +78,7 @@ public class EntitlementService {
     private final StaffRepository staffRepository;
     private final BusinessRepository businessRepository;
     private final BusinessServiceAreaRepository businessServiceAreaRepository;
+    private final com.duemet.shared.jdbc.JdbcSupport jdbc;
 
     public EntitlementService(
             SubscriptionPlanRepository subscriptionPlanRepository,
@@ -72,7 +87,9 @@ public class EntitlementService {
             BranchRepository branchRepository,
             StaffRepository staffRepository,
             BusinessRepository businessRepository,
-            BusinessServiceAreaRepository businessServiceAreaRepository) {
+            BusinessServiceAreaRepository businessServiceAreaRepository,
+            com.duemet.shared.jdbc.JdbcSupport jdbc) {
+        this.jdbc = jdbc;
         this.subscriptionPlanRepository = subscriptionPlanRepository;
         this.planEntitlementRepository = planEntitlementRepository;
         this.organizationSubscriptionRepository = organizationSubscriptionRepository;
@@ -108,23 +125,24 @@ public class EntitlementService {
         usage.put("staff", countStaff(organization));
         usage.put("businesses", countBusinesses(organization));
         usage.put("serviceAreas", countServiceAreasForOrganization(organization.getId()));
+        usage.put("bookingsThisMonth", countBookingsThisMonth(organization));
 
         // Load the plan catalogue once (was one query per plan per lookup: ~60 queries per call).
         List<PlanRows> catalogue = loadCatalogue();
+        // For every visible feature the plan lacks (or every limit), the cheapest plan that offers more.
         Map<String, String> unlocksAt = new LinkedHashMap<>();
-        for (String code : List.of(
-                PEAK_PRICING, PACKAGES, WAITLIST, LAST_MINUTE_DEALS, YIELD_DASHBOARD, WHITE_LABEL,
-                OWNER_REPLY, HOME_SERVICE)) {
-            if (!asBoolean(entitlements.get(code))) {
+        for (Map<String, Object> f : jdbc.jdbc().queryForList(
+                "SELECT code, kind FROM plan_features WHERE visible OR code = 'home_service' ORDER BY sort_order", Map.of())) {
+            String code = (String) f.get("code");
+            if ("LIMIT".equals(f.get("kind"))) {
+                int cur = asInt(entitlements.get(code), 0);
+                if (!isUnlimited(cur)) {
+                    unlocksAt.put(code, firstPlanWithHigherLimit(catalogue, code, cur));
+                }
+            } else if (!asBoolean(entitlements.get(code))) {
                 unlocksAt.put(code, firstPlanUnlocking(catalogue, code));
             }
         }
-        unlocksAt.put(MAX_BRANCHES, firstPlanWithHigherLimit(catalogue, MAX_BRANCHES, asInt(entitlements.get(MAX_BRANCHES), 1)));
-        unlocksAt.put(MAX_STAFF, firstPlanWithHigherLimit(catalogue, MAX_STAFF, asInt(entitlements.get(MAX_STAFF), 2)));
-        unlocksAt.put(MAX_SERVICE_AREAS,
-                firstPlanWithHigherLimit(catalogue, MAX_SERVICE_AREAS, asInt(entitlements.get(MAX_SERVICE_AREAS), 0)));
-        unlocksAt.put(MAX_QUOTES_MONTHLY,
-                firstPlanWithHigherLimit(catalogue, MAX_QUOTES_MONTHLY, asInt(entitlements.get(MAX_QUOTES_MONTHLY), 20)));
 
         return new OwnerPlanSnapshot(
                 plan.getCode(),
@@ -135,7 +153,9 @@ public class EntitlementService {
                 plan.getBillingInterval(),
                 entitlements,
                 usage,
-                unlocksAt
+                unlocksAt,
+                subscription.getCurrentPeriodEnd(),
+                7
         );
     }
 
@@ -171,7 +191,7 @@ public class EntitlementService {
     public void requireHeadroom(Organization organization, String limitCode, long currentCount, String unit) {
         Map<String, Object> values = resolve(organization, true);
         int max = asInt(values.get(limitCode), 0);
-        if (max >= 999 || currentCount < max) {
+        if (isUnlimited(max) || currentCount < max) {
             return;
         }
         String current = ensureStarter(organization).getPlan().getName();
@@ -181,6 +201,59 @@ public class EntitlementService {
                 "Your " + current + " plan allows " + max + " " + unit
                         + ". Upgrade to " + target + " to add more."
         );
+    }
+
+    /** The organisation behind a business, as an id-only stub (enough for entitlement lookups). */
+    public Organization organizationOfBusiness(Long businessId) {
+        Long orgId = jdbc.findOne("SELECT organization_id FROM businesses WHERE id = :b",
+                jdbc.params().addValue("b", businessId), (rs, i) -> com.duemet.shared.jdbc.JdbcSupport.getLong(rs, "organization_id"))
+                .orElse(null);
+        if (orgId == null) {
+            return null;
+        }
+        Organization org = new Organization();
+        org.setId(orgId);
+        return org;
+    }
+
+    @Transactional
+    public void requireFeatureForBusiness(Long businessId, String entitlementCode, String featureName) {
+        Organization org = organizationOfBusiness(businessId);
+        if (org != null) {
+            requireFeature(org, entitlementCode, featureName);
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public boolean allowsForBusiness(Long businessId, String entitlementCode) {
+        Organization org = organizationOfBusiness(businessId);
+        return org != null && allows(org, entitlementCode);
+    }
+
+    /** -1 means unlimited (old 999 values were converted to -1 by V46). */
+    public static boolean isUnlimited(int value) {
+        return value < 0;
+    }
+
+    /** The limit for this organisation (overrides applied), or -1 when unlimited. */
+    @Transactional(readOnly = true)
+    public int limitOf(Organization organization, String limitCode) {
+        int v = asInt(resolve(organization, false).get(limitCode), 0);
+        return isUnlimited(v) ? -1 : v;
+    }
+
+    /** Bookings created this calendar month (Pakistan time) for all of the organisation's branches; cancelled ones excluded. */
+    public long countBookingsThisMonth(Organization organization) {
+        java.time.ZonedDateTime start = java.time.LocalDate.now(BUSINESS_ZONE).withDayOfMonth(1).atStartOfDay(BUSINESS_ZONE);
+        return jdbc.count("""
+                SELECT count(*) FROM bookings bk
+                JOIN branches br ON br.id = bk.branch_id
+                JOIN businesses b ON b.id = br.business_id
+                WHERE b.organization_id = :org
+                  AND bk.created_at >= :start
+                  AND bk.status NOT IN ('CANCELLED', 'CANCELED', 'REJECTED', 'EXPIRED')
+                """, jdbc.params().addValue("org", organization.getId())
+                .addValue("start", java.sql.Timestamp.from(start.toInstant())));
     }
 
     public long countBranches(Organization organization) {
@@ -264,8 +337,9 @@ public class EntitlementService {
         for (PlanRows pr : catalogue) {
             SubscriptionPlan plan = pr.plan();
             for (PlanEntitlement row : pr.rows()) {
+                int v = limitCode.equals(row.getEntitlementCode()) ? asInt(coerce(row.getValueType(), row.getValue()), 0) : 0;
                 if (limitCode.equals(row.getEntitlementCode())
-                        && asInt(coerce(row.getValueType(), row.getValue()), 0) > currentMax) {
+                        && (isUnlimited(v) || (!isUnlimited(currentMax) && v > currentMax))) {
                     return plan.getName();
                 }
             }

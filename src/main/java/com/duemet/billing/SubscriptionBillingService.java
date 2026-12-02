@@ -100,12 +100,12 @@ public class SubscriptionBillingService {
         out.put("plan", entitlements.snapshot(org));
         out.put("subscription", BillingSupport.camel(jdbc.jdbc().queryForList("""
                 SELECT s.status, s.current_period_start, s.current_period_end, p.code AS plan_code, p.name AS plan_name,
-                       s.auto_renew, s.safepay_status
+                       s.auto_renew, s.safepay_status, s.complimentary, s.admin_note
                   FROM organization_subscriptions s JOIN subscription_plans p ON p.id = s.plan_id
                  WHERE s.organization_id = :o ORDER BY s.id DESC LIMIT 1
                 """, jdbc.params().addValue("o", org.getId()))).stream().findFirst().orElse(Map.of()));
         out.put("plans", BillingSupport.camel(jdbc.jdbc().queryForList("""
-                SELECT id, code, name, price, currency, billing_interval,
+                SELECT id, code, name, price, yearly_price, description, highlight, currency, billing_interval,
                        (:on AND safepay_plan_id IS NOT NULL AND safepay_plan_id <> '') AS card_ready
                   FROM subscription_plans
                  WHERE is_active = TRUE ORDER BY sort_order
@@ -186,6 +186,18 @@ public class SubscriptionBillingService {
         return issue(orgId, planId, months, price, currency, actorUserId, true);
     }
 
+    /** Price for a term: 12 months uses the plan's yearly price when the admin set one (the yearly discount). */
+    public BigDecimal termAmount(Long planId, int months, BigDecimal monthly) {
+        if (months == 12) {
+            BigDecimal yearly = jdbc.jdbc().queryForList("SELECT yearly_price FROM subscription_plans WHERE id = :p",
+                    jdbc.params().addValue("p", planId), BigDecimal.class).stream().findFirst().orElse(null);
+            if (yearly != null && yearly.signum() > 0) {
+                return yearly;
+            }
+        }
+        return monthly.multiply(BigDecimal.valueOf(months));
+    }
+
     private Long issue(Long orgId, Long planId, int months, BigDecimal price, String currency, Long actorUserId, boolean notify) {
         // A payment request, not an invoice: the invoice number is given only when the payment is confirmed.
         String number = support.nextNumber("payment_request_seq", "REQ");
@@ -194,7 +206,7 @@ public class SubscriptionBillingService {
                     (request_number, organization_id, plan_id, months, amount, currency, status, due_date, created_by_user_id)
                 VALUES (:n, :o, :p, :m, :amt, :cur, 'ISSUED', :due, :u) RETURNING id
                 """, jdbc.params().addValue("n", number).addValue("o", orgId).addValue("p", planId)
-                .addValue("m", months).addValue("amt", price.multiply(BigDecimal.valueOf(months)))
+                .addValue("m", months).addValue("amt", termAmount(planId, months, price))
                 .addValue("cur", currency).addValue("due", LocalDate.now().plusDays(DUE_DAYS))
                 .addValue("u", actorUserId));
         if (!notify) {
@@ -534,7 +546,8 @@ public class SubscriptionBillingService {
                 .addValue("pe", end == null ? null : java.sql.Timestamp.valueOf(end.atStartOfDay()));
         int n = jdbc.update("""
                 UPDATE organization_subscriptions SET plan_id = :p, status = 'ACTIVE', current_period_start = :ps,
-                       current_period_end = :pe, cancel_at_period_end = FALSE, updated_at = now(), version = version + 1
+                       current_period_end = :pe, cancel_at_period_end = FALSE, complimentary = FALSE, admin_note = NULL,
+                       updated_at = now(), version = version + 1
                  WHERE id = (SELECT id FROM organization_subscriptions WHERE organization_id = :o ORDER BY id DESC LIMIT 1)
                 """, p);
         if (n == 0) {
@@ -554,7 +567,7 @@ public class SubscriptionBillingService {
         List<Map<String, Object>> due = jdbc.jdbc().queryForList("""
                 SELECT s.organization_id, s.plan_id, p.price, p.currency
                   FROM organization_subscriptions s JOIN subscription_plans p ON p.id = s.plan_id
-                 WHERE s.status = 'ACTIVE' AND p.price > 0 AND s.current_period_end IS NOT NULL
+                 WHERE s.status = 'ACTIVE' AND p.price > 0 AND s.current_period_end IS NOT NULL AND NOT s.complimentary
                    AND NOT (s.auto_renew AND COALESCE(s.safepay_status, '') = 'ACTIVE')
                    AND s.current_period_end <= now() + make_interval(days => :days)
                    AND NOT EXISTS (SELECT 1 FROM subscription_invoices i WHERE i.organization_id = s.organization_id
@@ -568,15 +581,28 @@ public class SubscriptionBillingService {
         }
         List<Long> lapsed = jdbc.jdbc().queryForList("""
                 SELECT s.organization_id FROM organization_subscriptions s JOIN subscription_plans p ON p.id = s.plan_id
-                 WHERE s.status = 'ACTIVE' AND p.price > 0 AND s.current_period_end IS NOT NULL
+                 WHERE s.status = 'ACTIVE' AND p.price > 0 AND s.current_period_end IS NOT NULL AND NOT s.complimentary
                    AND s.current_period_end < now() - make_interval(days => :grace)
                 """, jdbc.params().addValue("grace", GRACE_DAYS), Long.class);
         Long starter = jdbc.jdbc().queryForObject("SELECT id FROM subscription_plans WHERE code = 'STARTER'", jdbc.params(), Long.class);
         for (Long orgId : lapsed) {
             activate(orgId, starter, LocalDate.now(), null);
             support.notifyUsers(support.organizationMemberIds(orgId), "PLAN_LAPSED", "Plan moved to Starter",
-                    "Your paid plan ended and the renewal invoice was not paid, so you are on Starter. Pay the open payment request in Billing to switch back.", orgId);
+                    "Your paid plan ended and the renewal invoice was not paid, so you are on Starter. Pay the open payment request in Billing to switch back.", null);
         }
+        // Complimentary plans (granted by an admin) end on their end date, with no grace period or invoice.
+        List<Long> compEnded = jdbc.jdbc().queryForList("""
+                SELECT s.organization_id FROM organization_subscriptions s JOIN subscription_plans p ON p.id = s.plan_id
+                 WHERE s.status = 'ACTIVE' AND s.complimentary AND p.code <> 'STARTER'
+                   AND s.current_period_end IS NOT NULL AND s.current_period_end < now()
+                """, jdbc.params(), Long.class);
+        for (Long orgId : compEnded) {
+            activate(orgId, starter, LocalDate.now(), null);
+            support.notifyUsers(support.organizationMemberIds(orgId), "PLAN_LAPSED", "Complimentary plan ended",
+                    "Your complimentary plan has ended and you are now on Starter. Choose a plan in Billing to keep your paid features.", null);
+        }
+        renewalReminders();
+
         // Provisional plans nobody verified in time: put the previous plan back and remind the admins.
         List<Long> unverified = jdbc.jdbc().queryForList("""
                 SELECT id FROM subscription_invoices
@@ -595,6 +621,47 @@ public class SubscriptionBillingService {
         }
         if (!due.isEmpty() || !lapsed.isEmpty()) {
             log.info("Billing renewals: {} invoices issued, {} plans lapsed", due.size(), lapsed.size());
+        }
+    }
+
+    /**
+     * Reminders for paid plans that are not on card auto-renew: 3 days before the period ends, on the day, and on
+     * days 3 and 6 of the grace period. Each is sent once (plan_alerts_sent).
+     */
+    private void renewalReminders() {
+        List<Map<String, Object>> rows = jdbc.jdbc().queryForList("""
+                SELECT s.organization_id, p.name AS plan_name, s.current_period_end::date AS period_end,
+                       (s.current_period_end::date - (now() AT TIME ZONE 'Asia/Karachi')::date) AS days_left
+                  FROM organization_subscriptions s JOIN subscription_plans p ON p.id = s.plan_id
+                 WHERE s.status = 'ACTIVE' AND p.price > 0 AND s.current_period_end IS NOT NULL AND NOT s.complimentary
+                   AND NOT (s.auto_renew AND COALESCE(s.safepay_status, '') = 'ACTIVE')
+                   AND s.current_period_end::date BETWEEN (now()::date - :grace) AND (now()::date + 3)
+                """, jdbc.params().addValue("grace", GRACE_DAYS));
+        for (Map<String, Object> r : rows) {
+            int left = ((Number) r.get("days_left")).intValue();
+            String level = left == 3 ? "D-3" : left == 0 ? "D0" : left == -3 ? "G+3" : left == -6 ? "G+6" : null;
+            if (level == null) {
+                continue;
+            }
+            long orgId = ((Number) r.get("organization_id")).longValue();
+            int inserted = jdbc.update("""
+                    INSERT INTO plan_alerts_sent (organization_id, alert_code, period_key, level)
+                    VALUES (:o, 'renewal', :k, :l) ON CONFLICT DO NOTHING
+                    """, jdbc.params().addValue("o", orgId).addValue("k", String.valueOf(r.get("period_end"))).addValue("l", level));
+            if (inserted == 0) {
+                continue;
+            }
+            String plan = String.valueOf(r.get("plan_name"));
+            int graceLeft = GRACE_DAYS + left;
+            String msg = switch (level) {
+                case "D-3" -> "Your " + plan + " plan renews in 3 days. Pay the renewal in Billing to keep your features without a break.";
+                case "D0" -> "Your " + plan + " plan ends today. You have " + GRACE_DAYS + " days to pay before moving to the free Starter plan.";
+                default -> "Your " + plan + " plan payment is overdue. In " + graceLeft + (graceLeft == 1 ? " day" : " days")
+                        + " you move to Starter and paid features switch off. Nothing is deleted.";
+            };
+            support.notifyUsers(support.organizationMemberIds(orgId), "PLAN_RENEWAL_REMINDER",
+                    // null reference: plan_alerts_sent de-duplicates; a reference would let only the first ever reminder through.
+                    level.startsWith("G") ? "Plan payment overdue" : "Plan renewal", msg, null);
         }
     }
 

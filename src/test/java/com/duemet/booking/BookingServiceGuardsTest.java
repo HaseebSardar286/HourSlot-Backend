@@ -56,6 +56,8 @@ class BookingServiceGuardsTest {
     @Mock private com.duemet.booking.services.BookingPolicyService bookingPolicyService;
     @Mock private com.duemet.billing.BookingPaymentService bookingPayments;
     @Mock private com.duemet.catalog.services.CatalogLocaleService catalogLocale;
+    // Monthly booking limit check: a no-op mock here, so these tests keep exercising the booking guards.
+    @Mock private com.duemet.organization.services.BookingQuotaService bookingQuota;
 
     @InjectMocks private BookingService bookingService;
 

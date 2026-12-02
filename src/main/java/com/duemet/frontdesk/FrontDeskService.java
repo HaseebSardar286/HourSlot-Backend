@@ -39,9 +39,12 @@ public class FrontDeskService {
     private final BookingRepository bookingRepository;
     private final BookingPolicyService policyService;
     private final UserRepository userRepository;
+    private final com.duemet.organization.services.BookingQuotaService bookingQuota;
 
     public FrontDeskService(OpsSupport ops, DayPlanner planner, BookingRepository bookingRepository,
-                            BookingPolicyService policyService, UserRepository userRepository) {
+                            BookingPolicyService policyService, UserRepository userRepository,
+                            com.duemet.organization.services.BookingQuotaService bookingQuota) {
+        this.bookingQuota = bookingQuota;
         this.ops = ops;
         this.jdbc = ops.jdbc();
         this.planner = planner;
@@ -478,6 +481,12 @@ public class FrontDeskService {
                 WHERE id = :id
                 """, jdbc.params().addValue("bk", bookingId).addValue("s", service).addValue("id", entryId));
         history(bookingId, null, "IN_PROGRESS", actorId, "WALK_IN_SEATED");
+        // Walk-ins count toward the monthly limit (never blocked: the customer is already at the counter).
+        if (biz.get("organization_id") != null) {
+            com.duemet.organization.model.Organization org = new com.duemet.organization.model.Organization();
+            org.setId(((Number) biz.get("organization_id")).longValue());
+            bookingQuota.afterBooking(org);
+        }
         return Map.of("bookingId", bookingId, "staffId", chosen);
     }
 
