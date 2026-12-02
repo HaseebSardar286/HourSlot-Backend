@@ -1,0 +1,81 @@
+name: Deploy
+
+# Ships main to the production server after CI has passed on that exact commit.
+# Can also be run by hand (Actions → Deploy → Run workflow), e.g. to redeploy or roll forward.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+# Never run two deploys at once; a newer one waits for the running one.
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    # Settings → Environments → production: add required reviewers to approve each deploy.
+    environment: production
+    timeout-minutes: 20
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      # Tests already passed in CI for this commit.
+      - name: Build jar
+        run: |
+          ./mvnw -B -q -DskipTests package
+          cp target/backend.jar "backend-${SHA::12}.jar"
+          ls -lh "backend-${SHA::12}.jar"
+
+      - name: Set up SSH
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Upload release
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          scp -i ~/.ssh/deploy_key -o BatchMode=yes \
+            "backend-${SHA::12}.jar" deploy/deploy.sh \
+            "$USER@$HOST:/home/ubuntu/duemet/incoming/"
+
+      - name: Switch release (health-checked, auto-rollback)
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -o BatchMode=yes "$USER@$HOST" \
+            "bash /home/ubuntu/duemet/incoming/deploy.sh /home/ubuntu/duemet/incoming/backend-${SHA::12}.jar ${SHA::12}"
+
+      - name: Public health check
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          curl -fsS --retry 5 --retry-delay 3 "http://$HOST:8090/actuator/health"
+
+      - name: Clean up key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key
