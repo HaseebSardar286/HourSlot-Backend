@@ -33,6 +33,15 @@ import java.util.Set;
 @Service
 public class BookingPaymentService {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.duemet.organization.services.SystemSettingService platformSettings;
+
+    /** Pay-before-visit window for businesses that haven't chosen one (Admin → Settings → Booking rules). */
+    private int defaultPayWindow() {
+        return platformSettings == null ? 60 : platformSettings.integer("booking.defaultPayWindowMinutes");
+    }
+
+
     private static final Logger log = LogManager.getLogger(BookingPaymentService.class);
 
     /** Methods a customer pays from a distance, then proves with a screenshot. */
@@ -177,7 +186,7 @@ public class BookingPaymentService {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("transferMode", !onlineEnabled ? "OFF" : rows.isEmpty() ? "OPTIONAL" : rows.get(0).get("transfer_mode"));
         out.put("onlineEnabled", onlineEnabled);
-        out.put("payWindowMinutes", rows.isEmpty() ? 60 : rows.get(0).get("pay_window_minutes"));
+        out.put("payWindowMinutes", rows.isEmpty() ? defaultPayWindow() : rows.get(0).get("pay_window_minutes"));
         return out;
     }
 
@@ -190,7 +199,7 @@ public class BookingPaymentService {
         if (!onlineEnabled && !"OFF".equals(mode)) {
             throw new IllegalArgumentException("Online payment is turned off for now. Customers pay at the venue.");
         }
-        int window = body.get("payWindowMinutes") instanceof Number n ? n.intValue() : 60;
+        int window = body.get("payWindowMinutes") instanceof Number n ? n.intValue() : defaultPayWindow();
         if (window < 15 || window > 1440) {
             throw new IllegalArgumentException("Give customers between 15 minutes and 24 hours to pay.");
         }
@@ -245,9 +254,9 @@ public class BookingPaymentService {
     public void openTransferWindow(Long bookingId) {
         jdbc.update("""
                 UPDATE bookings b SET payment_due_at = now() + make_interval(mins => COALESCE(
-                         (SELECT pay_window_minutes FROM business_payment_settings s WHERE s.business_id = b.business_id), 60))
+                         (SELECT pay_window_minutes FROM business_payment_settings s WHERE s.business_id = b.business_id), :dflt))
                  WHERE b.id = :id
-                """, jdbc.params().addValue("id", bookingId));
+                """, jdbc.params().addValue("id", bookingId).addValue("dflt", defaultPayWindow()));
     }
 
     // ---------------------------------------------------------------- booking ticket
@@ -482,11 +491,11 @@ public class BookingPaymentService {
             jdbc.update("""
                     UPDATE bookings b SET payment_status = 'UNPAID', updated_at = now(),
                            payment_due_at = now() + make_interval(mins => COALESCE(
-                               (SELECT pay_window_minutes FROM business_payment_settings s WHERE s.business_id = b.business_id), 60))
+                               (SELECT pay_window_minutes FROM business_payment_settings s WHERE s.business_id = b.business_id), :dflt))
                      WHERE b.id = :id AND b.status = 'PENDING' AND b.payment_method = 'TRANSFER'
                        AND b.payment_status = 'PROOF_SUBMITTED'
                        AND NOT EXISTS (SELECT 1 FROM booking_payment_records r WHERE r.booking_id = b.id AND r.status = 'SUBMITTED')
-                    """, jdbc.params().addValue("id", bookingId));
+                    """, jdbc.params().addValue("id", bookingId).addValue("dflt", defaultPayWindow()));
             Map<String, Object> b = bookingRow(" WHERE b.id = :id", jdbc.params().addValue("id", bookingId));
             Object due = b.get("payment_due_at");
             String retry = due == null ? "" : " Upload the correct payment by " + time(due) + " to keep your slot.";

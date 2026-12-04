@@ -63,7 +63,7 @@ public class OpsSupport {
 
     public List<Map<String, Object>> branches(Long businessId) {
         return jdbc.jdbc().queryForList("""
-                SELECT id, name FROM branches WHERE business_id = :b AND deleted_at IS NULL
+                SELECT id, name FROM branches WHERE business_id = :b AND deleted_at IS NULL AND NOT plan_frozen
                 ORDER BY sort_order, id
                 """, Map.of("b", businessId));
     }

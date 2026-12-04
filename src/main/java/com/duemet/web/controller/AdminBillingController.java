@@ -45,6 +45,36 @@ public class AdminBillingController {
         return ResponseEntity.ok(safepay.testConnection());
     }
 
+    /** Duemet's bank/wallet details that businesses pay plans into. */
+    @GetMapping("/billing/payee")
+    public ResponseEntity<?> payee() {
+        return ResponseEntity.ok(billing.payee());
+    }
+
+    @PutMapping("/billing/payee")
+    public ResponseEntity<?> savePayee(@RequestBody Map<String, Object> body, @AuthenticationPrincipal CustomUserDetails me) {
+        return ResponseEntity.ok(billing.savePayee(body, me.getId()));
+    }
+
+    @PostMapping(value = "/billing/payee/qr", consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<?> payeeQr(@RequestParam("file") org.springframework.web.multipart.MultipartFile file,
+                                     @AuthenticationPrincipal CustomUserDetails me) {
+        return ResponseEntity.ok(billing.savePayeeQr(file, me.getId()));
+    }
+
+    @DeleteMapping("/billing/payee/qr")
+    public ResponseEntity<?> removePayeeQr(@AuthenticationPrincipal CustomUserDetails me) {
+        return ResponseEntity.ok(billing.savePayeeQr(null, me.getId()));
+    }
+
+    /** The payment screenshot a business uploaded, to check before confirming. */
+    @GetMapping("/billing/invoices/{id}/proof")
+    public ResponseEntity<byte[]> proof(@PathVariable Long id) {
+        var file = billing.proof(null, id);
+        return ResponseEntity.ok().header("Cache-Control", "private, no-store")
+                .contentType(org.springframework.http.MediaType.parseMediaType(file.contentType())).body(file.bytes());
+    }
+
     @GetMapping("/billing/invoices")
     public ResponseEntity<?> invoices(@RequestParam(required = false) String status) {
         return ResponseEntity.ok(billing.adminList(status));

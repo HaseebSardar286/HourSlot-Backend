@@ -178,8 +178,9 @@ public class EntitlementService {
         if (asBoolean(values.get(entitlementCode))) {
             return;
         }
-        String current = ensureStarter(organization).getPlan().getName();
-        String target = firstPlanUnlocking(entitlementCode);
+        SubscriptionPlan currentPlan = ensureStarter(organization).getPlan();
+        String current = currentPlan.getName();
+        String target = firstPlanUnlocking(above(currentPlan), entitlementCode);
         throw new PlanLimitException(
                 entitlementCode,
                 "Your " + current + " plan does not include " + featureName
@@ -194,8 +195,9 @@ public class EntitlementService {
         if (isUnlimited(max) || currentCount < max) {
             return;
         }
-        String current = ensureStarter(organization).getPlan().getName();
-        String target = firstPlanWithHigherLimit(limitCode, max);
+        SubscriptionPlan currentPlan = ensureStarter(organization).getPlan();
+        String current = currentPlan.getName();
+        String target = firstPlanWithHigherLimit(above(currentPlan), limitCode, max);
         throw new PlanLimitException(
                 limitCode,
                 "Your " + current + " plan allows " + max + " " + unit
@@ -310,6 +312,14 @@ public class EntitlementService {
     private List<PlanRows> loadCatalogue() {
         return subscriptionPlanRepository.findByActiveTrueOrderBySortOrderAsc().stream()
                 .map(p -> new PlanRows(p, planEntitlementRepository.findByPlan(p)))
+                .toList();
+    }
+
+    /** Plans that cost more than the current one: never suggest "upgrading" to a cheaper plan. */
+    private List<PlanRows> above(SubscriptionPlan current) {
+        java.math.BigDecimal price = current == null || current.getPrice() == null ? java.math.BigDecimal.ZERO : current.getPrice();
+        return loadCatalogue().stream()
+                .filter(pr -> pr.plan().getPrice() != null && pr.plan().getPrice().compareTo(price) > 0)
                 .toList();
     }
 

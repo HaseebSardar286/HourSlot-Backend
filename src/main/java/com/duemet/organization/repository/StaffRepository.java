@@ -16,7 +16,7 @@ import java.util.Optional;
 public class StaffRepository {
 
     private static final String SELECT = """
-            SELECT id, branch_id, user_id, display_name, designation, specialty, bio, rating_avg,
+            SELECT id, branch_id, user_id, display_name, designation, specialty, bio, photo_url, plan_frozen, rating_avg,
                    is_active, is_implicit, sort_order, created_at, updated_at, deleted_at
             FROM staff
             """;
@@ -64,6 +64,11 @@ public class StaffRepository {
         return staff;
     }
 
+    public void setPhoto(Long staffId, String url) {
+        jdbc.update("UPDATE staff SET photo_url = :u, updated_at = NOW() WHERE id = :id",
+                jdbc.params().addValue("u", url).addValue("id", staffId));
+    }
+
     public void delete(Staff staff) {
         jdbc.update("UPDATE staff SET deleted_at = NOW(), updated_at = NOW() WHERE id = :id",
                 jdbc.params().addValue("id", staff.getId()));
@@ -78,7 +83,7 @@ public class StaffRepository {
 
     public List<Staff> findByBusiness(Business business) {
         List<Staff> list = jdbc.findList("""
-                SELECT s.id, s.branch_id, s.user_id, s.display_name, s.designation, s.specialty, s.bio,
+                SELECT s.id, s.branch_id, s.user_id, s.display_name, s.designation, s.specialty, s.bio, s.photo_url, s.plan_frozen,
                        s.rating_avg, s.is_active, s.is_implicit, s.sort_order, s.created_at, s.updated_at, s.deleted_at
                 FROM staff s
                 JOIN branches br ON br.id = s.branch_id

@@ -328,6 +328,12 @@ public class RowMappers {
         staff.setDesignation(rs.getString("designation"));
         staff.setSpecialty(rs.getString("specialty"));
         staff.setBio(rs.getString("bio"));
+        try {
+            staff.setPhotoUrl(rs.getString("photo_url"));
+            staff.setPlanFrozen(rs.getBoolean("plan_frozen"));
+        } catch (SQLException ignored) {
+            // optional in older selects
+        }
         BigDecimal avg = JdbcSupport.getDecimal(rs, "rating_avg");
         staff.setRatingAvg(avg == null ? BigDecimal.ZERO : avg);
         staff.setActive(rs.getBoolean("is_active"));
@@ -983,6 +989,11 @@ public class RowMappers {
         invite.setEmail(rs.getString("email"));
         invite.setDisplayName(rs.getString("display_name"));
         invite.setDesignation(rs.getString("designation"));
+        try {
+            invite.setStaffId(JdbcSupport.getLong(rs, "staff_id"));
+        } catch (SQLException ignored) {
+            // optional
+        }
         invite.setTokenHash(rs.getString("token_hash"));
         invite.setStatus(rs.getString("status"));
         invite.setInvitedBy(refUser(JdbcSupport.getLong(rs, "invited_by_user_id")));

@@ -75,6 +75,17 @@ public class GeoController {
         return ResponseEntity.ok(geoAreaRepository.findActiveByCity(country, city));
     }
 
+    /** Area search: saved areas plus new places from OpenStreetMap, worldwide. */
+    @GetMapping("/areas/search")
+    public ResponseEntity<?> searchAreas(@RequestParam String q,
+                                         @RequestParam(required = false) String country,
+                                         @RequestParam(required = false) String city) {
+        return ResponseEntity.ok(geoAreaService.search(q, country, city));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.duemet.geo.services.GeoAreaService geoAreaService;
+
     @GetMapping("/timezones")
     public ResponseEntity<?> timezones(@RequestParam(required = false) String country) {
         return ResponseEntity.ok(geoCatalogService.listTimezones(country));

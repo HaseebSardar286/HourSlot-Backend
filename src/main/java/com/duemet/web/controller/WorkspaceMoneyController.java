@@ -191,11 +191,35 @@ public class WorkspaceMoneyController {
         return ResponseEntity.ok(billing.requestPlan(org(me), me.getId(), String.valueOf(body.get("planCode")), months));
     }
 
-    /** Pay-by-bank/wallet window: the owner paid Duemet and submits their account and transaction ID in one step. */
-    @PostMapping("/billing/pay")
+    /**
+     * Pay-by-bank/wallet window: the owner paid Duemet and submits their account, transaction ID and a screenshot of
+     * the payment in one step (multipart form; the screenshot is the "proof" file).
+     */
+    @PostMapping(value = "/billing/pay", consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
     @PreAuthorize("hasRole('BUSINESS_OWNER')")
-    public ResponseEntity<?> payByTransfer(@RequestBody Map<String, Object> body, @AuthenticationPrincipal CustomUserDetails me) {
-        return ResponseEntity.ok(billing.payByTransfer(org(me), me.getId(), body));
+    public ResponseEntity<?> payByTransfer(@RequestParam Map<String, String> form,
+                                           @RequestParam(value = "proof", required = false) org.springframework.web.multipart.MultipartFile proof,
+                                           @AuthenticationPrincipal CustomUserDetails me) {
+        Map<String, Object> body = new java.util.LinkedHashMap<>(form);
+        body.remove("proof");
+        if (form.get("months") != null && !form.get("months").isBlank()) {
+            body.put("months", Integer.parseInt(form.get("months").trim()));
+        }
+        if (form.get("invoiceId") != null && !form.get("invoiceId").isBlank()) {
+            body.put("invoiceId", Long.parseLong(form.get("invoiceId").trim()));
+        } else {
+            body.remove("invoiceId");
+        }
+        return ResponseEntity.ok(billing.payByTransfer(org(me), me.getId(), body, proof));
+    }
+
+    /** The screenshot the owner uploaded for one plan payment. */
+    @GetMapping("/billing/invoices/{id}/proof")
+    @PreAuthorize("hasRole('BUSINESS_OWNER')")
+    public ResponseEntity<byte[]> planProof(@PathVariable Long id, @AuthenticationPrincipal CustomUserDetails me) {
+        var file = billing.proof(org(me).getId(), id);
+        return ResponseEntity.ok().header("Cache-Control", "private, no-store")
+                .contentType(org.springframework.http.MediaType.parseMediaType(file.contentType())).body(file.bytes());
     }
 
     @GetMapping("/billing/invoices/{id}")
@@ -218,6 +242,10 @@ public class WorkspaceMoneyController {
     @PostMapping("/billing/card/checkout")
     @PreAuthorize("hasRole('BUSINESS_OWNER')")
     public ResponseEntity<?> cardCheckout(@RequestBody Map<String, Object> body, @AuthenticationPrincipal CustomUserDetails me) {
+        if (!billing.cardEnabled()) {
+            return ResponseEntity.status(410).body(Map.of("code", "CARD_OFF",
+                    "message", "Card payment is switched off. Pay by bank or wallet and upload a screenshot."));
+        }
         User u = user(me);
         Object ret = body.get("returnPath");
         return ResponseEntity.ok(cardBilling.startCheckout(org(me), u.getId(), u.getEmail(),

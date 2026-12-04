@@ -49,6 +49,10 @@ import java.util.List;
 @Service
 public class BookingService {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.duemet.organization.services.SystemSettingService platformSettings;
+
+
     private static final Logger log = LogManager.getLogger(BookingService.class);
 
     /** Bookings starting up to this long before a slot are fetched, so long jobs that began earlier still collide. */
@@ -198,6 +202,10 @@ public class BookingService {
                 .orElseGet(() -> customerProfileRepository.save(CustomerProfile.builder().user(customer).build()));
         Branch branch = branchRepository.findById(branchId)
                 .orElseThrow(() -> new RuntimeException("Branch not found."));
+        if (!branch.isActive()) {
+            // Frozen by the business's plan (over its branch limit): existing bookings stay, no new ones.
+            throw new IllegalStateException("This branch isn't taking new bookings right now. Please choose another branch.");
+        }
         if (branch.getBusiness() == null || branch.getBusiness().getId() == null) {
             throw new RuntimeException("Branch is not linked to a business.");
         }
@@ -233,6 +241,11 @@ public class BookingService {
         // Monthly booking limit: online bookings stop at the limit; the owner can always add bookings by hand.
         // Recurring and quote bookings come from the customer, so they count as online.
         boolean customerInitiated = visit == null || visit.bookedByCustomer();
+        // Maintenance mode can pause online bookings (Admin → Settings → Sign-ups & access).
+        if (customerInitiated && platformSettings != null && platformSettings.bool("maintenance.enabled")
+                && platformSettings.bool("maintenance.pauseBookings")) {
+            throw new IllegalStateException("Online booking is paused for a short while for maintenance. Please try again soon.");
+        }
         bookingQuota.checkBeforeBooking(business.getOrganization(), customerInitiated);
 
         Staff staff = null;
@@ -490,9 +503,15 @@ public class BookingService {
                 .orElse(0);
     }
 
-    private static void requireFuture(LocalDateTime start, Branch branch) {
-        if (!start.isAfter(com.duemet.shared.util.BranchClock.now(branch))) {
+    private void requireFuture(LocalDateTime start, Branch branch) {
+        LocalDateTime now = com.duemet.shared.util.BranchClock.now(branch);
+        if (!start.isAfter(now)) {
             throw new IllegalArgumentException("The selected time is in the past. Please choose a future slot.");
+        }
+        // Furthest a booking can be made ahead (Admin → Settings → Booking rules).
+        int maxDays = platformSettings == null ? 90 : platformSettings.integer("booking.maxAdvanceDays");
+        if (start.isAfter(now.plusDays(maxDays))) {
+            throw new IllegalArgumentException("Bookings can be made up to " + maxDays + " days ahead. Please choose an earlier date.");
         }
     }
 

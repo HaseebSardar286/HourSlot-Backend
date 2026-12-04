@@ -73,6 +73,10 @@ import java.util.stream.Collectors;
 @RequestMapping("/api/auth")
 public class AuthController {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.duemet.organization.services.SystemSettingService systemSettingService;
+
+
     private static final Logger log = LogManager.getLogger(AuthController.class);
 
     @org.springframework.beans.factory.annotation.Value("${app.security.jwt.refresh-expiration-ms:604800000}")
@@ -281,6 +285,16 @@ public class AuthController {
             return ResponseEntity.badRequest().body(new MessageResponse(ex.getMessage()));
         }
         UserRole userRole = "BUSINESS".equals(accountType) ? UserRole.BUSINESS_OWNER : UserRole.CUSTOMER;
+
+        // Sign-up switches and operating countries (Admin → Settings), checked before anything is saved.
+        try {
+            systemSettingService.requireSignupOpen(accountType, true);
+            if (!"CUSTOMER".equals(accountType)) {
+                systemSettingService.requireOperatingCountry(signUpRequest.getCountryCode());
+            }
+        } catch (IllegalStateException | IllegalArgumentException ex) {
+            return ResponseEntity.status(403).body(new MessageResponse(ex.getMessage()));
+        }
 
         // Check the feature flag BEFORE saving anything, so a rejected signup leaves no orphan user.
         if ("INDIVIDUAL".equals(accountType) && !featureFlagService.isEnabled("individual_providers")) {

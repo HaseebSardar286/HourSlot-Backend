@@ -29,7 +29,16 @@ public class AdminPlanController {
     /** Everything the Plans page needs in one call. */
     @GetMapping
     public ResponseEntity<?> catalogue() {
-        return ResponseEntity.ok(Map.of("plans", catalog.plans(true), "features", catalog.features(false)));
+        return ResponseEntity.ok(Map.of("plans", catalog.plans(true), "features", catalog.adminFeatures(),
+                "menus", catalog.menus()));
+    }
+
+    /** Which feature each owner menu needs, and LOCK or HIDE when the plan lacks it. */
+    @PutMapping("/menus")
+    public ResponseEntity<?> saveMenus(@RequestBody java.util.List<Map<String, Object>> rows,
+                                       @AuthenticationPrincipal CustomUserDetails me) {
+        catalog.saveMenus(rows, me.getId());
+        return catalogue();
     }
 
     @PostMapping

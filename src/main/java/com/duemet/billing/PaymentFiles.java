@@ -59,10 +59,18 @@ public class PaymentFiles {
 
     /** Payment screenshots never get a public address. */
     public Stored storeProof(Long bookingId, MultipartFile file) {
+        return storeProof("booking-" + bookingId, file);
+    }
+
+    /** A plan payment screenshot (business → Duemet). Private like booking proofs. */
+    public Stored storePlanProof(Long invoiceId, MultipartFile file) {
+        return storeProof("plan-" + invoiceId, file);
+    }
+
+    private Stored storeProof(String prefix, MultipartFile file) {
         byte[] bytes = imageBytes(file, "a screenshot of your payment");
         String type = file.getContentType();
         String ext = ImageUploadValidator.extensionFor(type);
-        String prefix = "booking-" + bookingId;
         if (storage.hasPrivateBucket()) {
             var o = storage.uploadPrivate(PROOF_FOLDER, prefix, type, bytes, ext);
             return new Stored("r2|" + o.storageKey() + "|" + o.publicUrl(), type);
@@ -103,6 +111,19 @@ public class PaymentFiles {
             return storage.upload(QR_FOLDER, "biz-" + businessId, type, bytes, ext).publicUrl();
         }
         String name = "biz-" + businessId + "-" + UUID.randomUUID() + ext;
+        write(QR_FOLDER, name, bytes);
+        return "/uploads/" + QR_FOLDER + "/" + name;
+    }
+
+    /** Duemet's own payment QR, shown to businesses paying for a plan (public on purpose). */
+    public String storePayeeQr(MultipartFile file) {
+        byte[] bytes = imageBytes(file, "the QR code");
+        String type = file.getContentType();
+        String ext = ImageUploadValidator.extensionFor(type);
+        if (storage.isConfigured()) {
+            return storage.upload(QR_FOLDER, "duemet", type, bytes, ext).publicUrl();
+        }
+        String name = "duemet-" + UUID.randomUUID() + ext;
         write(QR_FOLDER, name, bytes);
         return "/uploads/" + QR_FOLDER + "/" + name;
     }

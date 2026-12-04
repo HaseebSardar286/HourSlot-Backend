@@ -32,6 +32,9 @@ public class StaffInvite {
 
     private String designation;
 
+    /** Existing staff record this invite links a login to (null = create a new staff member). */
+    private Long staffId;
+
     private String tokenHash;
 
     @Builder.Default

@@ -41,53 +41,44 @@ public class MediaController {
     @Value("${app.upload.dir:uploads}")
     private String uploadDir;
 
+    @Autowired
+    private com.duemet.media.services.ImageStore imageStore;
+
+    /**
+     * Upload a business image. {@code purpose}: gallery (default), cover (added to the gallery and made the cover,
+     * i.e. first) or logo (replaces the profile logo; not added to the gallery).
+     */
     @PostMapping("/upload")
     @PreAuthorize("hasRole('BUSINESS_OWNER')")
     public ResponseEntity<?> upload(
             @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "purpose", required = false, defaultValue = "gallery") String purpose,
             @AuthenticationPrincipal CustomUserDetails userDetails) throws IOException {
-
-        if (file.isEmpty()) {
-            return ResponseEntity.badRequest().body(new MessageResponse("File is empty."));
-        }
-        String contentType = file.getContentType() != null ? file.getContentType() : "";
-        if (!com.duemet.media.services.ImageUploadValidator.isAllowed(contentType)
-                || !com.duemet.media.services.ImageUploadValidator.hasImageSignature(file.getBytes())) {
-            return ResponseEntity.badRequest().body(new MessageResponse(
-                    com.duemet.media.services.ImageUploadValidator.rejectionMessage()));
-        }
-
         User user = userRepository.findById(userDetails.getId()).orElseThrow();
         Business business = tenancyService.findBusinessForUser(user)
                 .orElseThrow(() -> new RuntimeException("Business not found."));
-
-        String ext = com.duemet.media.services.ImageUploadValidator.extensionFor(contentType);
+        String kind = purpose == null ? "gallery" : purpose.trim().toLowerCase(java.util.Locale.ROOT);
         String publicUrl;
-
-        if (objectStorageService.isConfigured()) {
-            ObjectStorageService.StoredObject stored = objectStorageService.upload(
-                    objectStorageService.profileFolder(),
-                    "biz-" + business.getId(),
-                    contentType,
-                    file.getBytes(),
-                    ext);
-            publicUrl = stored.publicUrl();
-        } else {
-            Path dir = Paths.get(uploadDir).toAbsolutePath().normalize()
-                    .resolve(objectStorageService.profileFolder());
-            Files.createDirectories(dir);
-            String filename = "biz-" + business.getId() + "-" + UUID.randomUUID() + ext;
-            Path target = dir.resolve(filename);
-            Files.write(target, file.getBytes());
-            publicUrl = "/uploads/" + objectStorageService.profileFolder() + "/" + filename;
+        try {
+            publicUrl = imageStore.store(file, ("logo".equals(kind) ? "logo-" : "biz-") + business.getId());
+        } catch (IllegalArgumentException ex) {
+            return ResponseEntity.badRequest().body(new MessageResponse(ex.getMessage()));
         }
-
+        if ("logo".equals(kind)) {
+            mediaAssetService.replaceLogo(business.getId(), publicUrl);
+            return ResponseEntity.ok(java.util.Map.of("url", publicUrl, "logoUrl", publicUrl));
+        }
         String galleryUrls = mediaAssetService.appendGalleryUrl(business.getId(), publicUrl);
-
-        return ResponseEntity.ok(java.util.Map.of(
-                "url", publicUrl,
-                "galleryUrls", galleryUrls
-        ));
+        if ("cover".equals(kind)) {
+            java.util.List<String> order = new java.util.ArrayList<>();
+            order.add(publicUrl);
+            for (String u : galleryUrls.split(",")) {
+                if (!u.isBlank() && !u.equals(publicUrl)) order.add(u);
+            }
+            galleryUrls = String.join(",", order);
+            mediaAssetService.replaceGallery(business.getId(), galleryUrls);
+        }
+        return ResponseEntity.ok(java.util.Map.of("url", publicUrl, "galleryUrls", galleryUrls));
     }
 
     @DeleteMapping("/gallery")

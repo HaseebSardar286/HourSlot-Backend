@@ -24,6 +24,11 @@ import java.util.Set;
  */
 @Service
 public class SubscriptionBillingService {
+
+    @org.springframework.beans.factory.annotation.Autowired
+    @org.springframework.context.annotation.Lazy
+    private com.duemet.organization.services.PlanLimitService planLimits;
+
     private static final Logger log = LogManager.getLogger(SubscriptionBillingService.class);
     private static final Set<Integer> TERMS = Set.of(1, 3, 6, 12);
     private static final int DUE_DAYS = 7;
@@ -36,7 +41,7 @@ public class SubscriptionBillingService {
                    p.code AS plan_code, p.name AS plan_name, i.months, i.period_start, i.period_end, i.amount,
                    i.currency, i.status, i.due_date, i.payment_method, i.payment_reference, i.payment_note, i.payer_name, i.payer_account,
                    i.submitted_at, i.paid_at, i.admin_note, i.created_at, i.provisional_state, i.provisional_until,
-                   (i.rejected_at IS NOT NULL) AS was_rejected,
+                   (i.rejected_at IS NOT NULL) AS was_rejected, (i.proof_key IS NOT NULL) AS has_proof,
                    (SELECT b.name FROM businesses b WHERE b.organization_id = i.organization_id ORDER BY b.id LIMIT 1) AS business_name,
                    (SELECT u.email FROM organization_members om JOIN users u ON u.id = om.user_id
                      WHERE om.organization_id = i.organization_id AND om.deleted_at IS NULL ORDER BY om.id LIMIT 1) AS billing_email
@@ -52,7 +57,28 @@ public class SubscriptionBillingService {
     private final org.springframework.context.ApplicationEventPublisher events;
 
     /** Days a bank/wallet plan stays on while a super admin verifies the payment. */
-    @Value("${duemet.billing.provisional-days:7}") private int provisionalDays;
+    /** Days a bank/wallet plan stays on while the payment is verified; unverified after this, it switches off. */
+    @Value("${duemet.billing.provisional-days:5}") private int provisionalDays;
+    /** One-tap card payment (Safepay). Off: businesses pay by bank or wallet and upload a screenshot. */
+    @Value("${duemet.billing.card-enabled:false}") private boolean cardEnabled;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private GatewaySettingsService settings;
+    @org.springframework.beans.factory.annotation.Autowired
+    private PaymentFiles files;
+
+    public boolean cardEnabled() {
+        return cardEnabled;
+    }
+
+    /** Payee fields an admin can edit (Admin → Billing → Duemet's payment details). */
+    private static final List<String> PAYEE_FIELDS = List.of(
+            "accountTitle", "bankName", "accountNumber", "iban", "raast", "jazzcash", "easypaisa", "instructions", "qrImageUrl");
+
+    private String payeeValue(String field, String envValue) {
+        String saved = settings == null ? null : settings.get("payee." + field);
+        return saved != null ? saved : blank(envValue);
+    }
 
     /** Published after a bank/wallet payment moves a business to a plan other than its card subscription's. */
     public record BankPlanSwitched(Long organizationId, Long planId) {}
@@ -83,16 +109,48 @@ public class SubscriptionBillingService {
         m.put("companyName", companyName);
         m.put("companyAddress", blank(companyAddress));
         m.put("companyEmail", blank(companyEmail));
-        m.put("accountTitle", blank(payeeTitle));
-        m.put("bankName", blank(payeeBank));
-        m.put("accountNumber", blank(payeeAccount));
-        m.put("iban", blank(payeeIban));
-        m.put("jazzcash", blank(payeeJazzcash));
-        m.put("easypaisa", blank(payeeEasypaisa));
-        m.put("instructions", blank(payeeInstructions));
-        m.put("configured", blank(payeeAccount) != null || blank(payeeIban) != null
-                || blank(payeeJazzcash) != null || blank(payeeEasypaisa) != null);
+        // Saved on the admin page first; the server config file is only a fallback.
+        m.put("accountTitle", payeeValue("accountTitle", payeeTitle));
+        m.put("bankName", payeeValue("bankName", payeeBank));
+        m.put("accountNumber", payeeValue("accountNumber", payeeAccount));
+        m.put("iban", payeeValue("iban", payeeIban));
+        m.put("raast", payeeValue("raast", null));
+        m.put("jazzcash", payeeValue("jazzcash", payeeJazzcash));
+        m.put("easypaisa", payeeValue("easypaisa", payeeEasypaisa));
+        m.put("instructions", payeeValue("instructions", payeeInstructions));
+        m.put("qrImageUrl", payeeValue("qrImageUrl", null));
+        m.put("configured", m.get("accountNumber") != null || m.get("iban") != null || m.get("raast") != null
+                || m.get("jazzcash") != null || m.get("easypaisa") != null || m.get("qrImageUrl") != null);
         return m;
+    }
+
+    /** Admin: save Duemet's payment details. Empty fields are removed. */
+    public Map<String, Object> savePayee(Map<String, Object> body, Long adminUserId) {
+        for (String field : PAYEE_FIELDS) {
+            if (!body.containsKey(field) || "qrImageUrl".equals(field)) {
+                continue;
+            }
+            String v = BillingSupport.trimmed(body.get(field) == null ? null : String.valueOf(body.get(field)),
+                    "instructions".equals(field) ? 600 : 120);
+            settings.putPlain("payee." + field, v, adminUserId);
+        }
+        return payee();
+    }
+
+    /** Admin: upload (or with null, remove) Duemet's payment QR image. */
+    public Map<String, Object> savePayeeQr(org.springframework.web.multipart.MultipartFile file, Long adminUserId) {
+        settings.putPlain("payee.qrImageUrl", file == null ? null : files.storePayeeQr(file), adminUserId);
+        return payee();
+    }
+
+    /** The payment screenshot of one plan payment (owner of that organisation, or admin with orgId null). */
+    public PaymentFiles.Loaded proof(Long orgId, Long invoiceId) {
+        Map<String, Object> row = jdbc.jdbc().queryForList("""
+                SELECT proof_key, proof_type FROM subscription_invoices
+                 WHERE id = :id AND (CAST(:o AS BIGINT) IS NULL OR organization_id = :o)
+                """, jdbc.params().addValue("id", invoiceId).addValue("o", orgId)).stream().findFirst()
+                .orElseThrow(() -> new NoSuchElementException("Invoice not found."));
+        return files.loadProof((String) row.get("proof_key"), (String) row.get("proof_type"));
     }
 
     public Map<String, Object> overview(Organization org) {
@@ -109,7 +167,8 @@ public class SubscriptionBillingService {
                        (:on AND safepay_plan_id IS NOT NULL AND safepay_plan_id <> '') AS card_ready
                   FROM subscription_plans
                  WHERE is_active = TRUE ORDER BY sort_order
-                """, jdbc.params().addValue("on", safepay.enabled()))));
+                """, jdbc.params().addValue("on", cardEnabled && safepay.enabled()))));
+        out.put("cardEnabled", cardEnabled && safepay.enabled());
         out.put("provisionalDays", provisionalDays);
         out.put("invoices", invoices("WHERE i.organization_id = :o", jdbc.params().addValue("o", org.getId())));
         out.put("payee", payee());
@@ -224,7 +283,11 @@ public class SubscriptionBillingService {
      * step, so nothing is left half-done if they close the window before paying.
      */
     @Transactional
-    public Map<String, Object> payByTransfer(Organization org, Long actorUserId, Map<String, Object> body) {
+    public Map<String, Object> payByTransfer(Organization org, Long actorUserId, Map<String, Object> body,
+                                             org.springframework.web.multipart.MultipartFile proof) {
+        if (proof == null || proof.isEmpty()) {
+            throw new IllegalArgumentException("Attach a screenshot of your payment.");
+        }
         Long invoiceId = body.get("invoiceId") instanceof Number n ? n.longValue() : null;
         if (invoiceId == null) {
             String planCode = body.get("planCode") == null ? "" : String.valueOf(body.get("planCode")).trim().toUpperCase();
@@ -270,8 +333,11 @@ public class SubscriptionBillingService {
         if (payerName == null || payerAccount == null) {
             throw new IllegalArgumentException("Enter the account name and the account or wallet number you paid from.");
         }
-        jdbc.update("UPDATE subscription_invoices SET payer_name = :n, payer_account = :a WHERE id = :id",
-                jdbc.params().addValue("n", payerName).addValue("a", payerAccount).addValue("id", invoiceId));
+        PaymentFiles.Stored stored = files.storePlanProof(invoiceId, proof);
+        jdbc.update("""
+                UPDATE subscription_invoices SET payer_name = :n, payer_account = :a, proof_key = :k, proof_type = :t WHERE id = :id
+                """, jdbc.params().addValue("n", payerName).addValue("a", payerAccount)
+                .addValue("k", stored.key()).addValue("t", stored.contentType()).addValue("id", invoiceId));
         return submitPayment(org.getId(), invoiceId, body);
     }
 
@@ -280,6 +346,9 @@ public class SubscriptionBillingService {
         Map<String, Object> inv = invoiceForOrg(orgId, invoiceId);
         if (!"ISSUED".equals(inv.get("status")) && !"PAYMENT_SUBMITTED".equals(inv.get("status"))) {
             throw new IllegalStateException("This invoice is " + String.valueOf(inv.get("status")).toLowerCase().replace('_', ' ') + ".");
+        }
+        if (!Boolean.TRUE.equals(inv.get("hasProof"))) {
+            throw new IllegalArgumentException("Attach a screenshot of your payment.");
         }
         String method = BillingSupport.method(String.valueOf(body.get("methodType")));
         String reference = BillingSupport.trimmed(body.get("reference") == null ? null : String.valueOf(body.get("reference")), 120);
@@ -359,6 +428,7 @@ public class SubscriptionBillingService {
                  WHERE id = (SELECT id FROM organization_subscriptions WHERE organization_id = :o ORDER BY id DESC LIMIT 1)
                 """, jdbc.params().addValue("p", prevPlan).addValue("ps", row.get("prev_period_start"))
                 .addValue("pe", row.get("prev_period_end")).addValue("o", orgId));
+        planLimits.reconcile(orgId); // smaller plan again: freeze extras
         jdbc.update("UPDATE subscription_invoices SET provisional_state = 'REVERTED', updated_at = now() WHERE id = :id",
                 jdbc.params().addValue("id", id));
         support.notifyUsers(support.organizationMemberIds(orgId), "PLAN_REVERTED", inv.get("planName") + " switched off",
@@ -432,7 +502,8 @@ public class SubscriptionBillingService {
             Map<String, Object> row = jdbc.jdbc().queryForList(
                     "SELECT provisional_start, prev_plan_id, prev_period_end FROM subscription_invoices WHERE id = :id",
                     jdbc.params().addValue("id", invoiceId)).get(0);
-            start = row.get("provisional_start") instanceof java.sql.Date d ? d.toLocalDate() : today;
+            // The paid period starts when the payment is confirmed (the days it ran while being checked are free).
+            start = today;
             basePlan = row.get("prev_plan_id") == null ? null : ((Number) row.get("prev_plan_id")).longValue();
             baseEnd = (java.sql.Timestamp) row.get("prev_period_end");
         } else {
@@ -556,6 +627,7 @@ public class SubscriptionBillingService {
                     VALUES (:o, :p, 'ACTIVE', :ps, :pe)
                     """, p);
         }
+        planLimits.reconcile(orgId); // new plan: unfreeze or freeze to fit
     }
 
     // ---------------------------------------------------------------- renewals

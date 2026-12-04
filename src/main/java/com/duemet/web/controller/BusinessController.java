@@ -71,6 +71,16 @@ import java.util.Map;
 public class BusinessController {
 
     @org.springframework.beans.factory.annotation.Autowired
+    private com.duemet.organization.services.SystemSettingService platformSettings;
+
+    /** Branches can only be in the countries Duemet operates in (Admin → Settings → Regional defaults). */
+    private String requireOperating(String countryCode) {
+        platformSettings.requireOperatingCountry(countryCode);
+        return countryCode;
+    }
+
+
+    @org.springframework.beans.factory.annotation.Autowired
     private com.duemet.organization.services.PlanCatalogService planCatalogService;
 
 
@@ -417,9 +427,9 @@ public class BusinessController {
                 .latitude(request.getLatitude())
                 .longitude(request.getLongitude())
                 .phoneNumber(request.getPhoneNumber())
-                .countryCode(blankToNullUpper(request.getCountryCode() != null
+                .countryCode(requireOperating(blankToNullUpper(request.getCountryCode() != null
                         ? request.getCountryCode()
-                        : organization.getCountryCode()))
+                        : organization.getCountryCode())))
                 .region(blankToNull(request.getRegion() != null ? request.getRegion() : organization.getRegion()))
                 .city(blankToNull(request.getCity() != null ? request.getCity() : organization.getCity()))
                 .postalCode(blankToNull(request.getPostalCode()))
@@ -501,6 +511,10 @@ public class BusinessController {
     // STAFF CONFIGURATION ENDPOINTS
     // ==========================================================================
 
+    @Autowired
+    @org.springframework.context.annotation.Lazy
+    private StaffTeamController staffTeamController;
+
     @PostMapping("/staff")
     @PreAuthorize("hasRole('BUSINESS_OWNER')")
     public ResponseEntity<?> addStaff(
@@ -549,7 +563,8 @@ public class BusinessController {
 
         staffRepository.save(staff);
 
-        return ResponseEntity.ok(new MessageResponse("Staff member " + staff.getName() + " added successfully!"));
+        return ResponseEntity.ok(java.util.Map.of("id", staff.getId(),
+                "message", "Staff member " + staff.getName() + " added successfully!"));
     }
 
     @GetMapping("/staff/invites")
@@ -1138,7 +1153,7 @@ public class BusinessController {
         branch.setLongitude(request.getLongitude());
         branch.setPhoneNumber(request.getPhoneNumber());
         if (request.getCountryCode() != null) {
-            branch.setCountryCode(blankToNullUpper(request.getCountryCode()));
+            branch.setCountryCode(requireOperating(blankToNullUpper(request.getCountryCode())));
         }
         if (request.getRegion() != null) {
             branch.setRegion(blankToNull(request.getRegion()));
@@ -1281,15 +1296,20 @@ public class BusinessController {
             return ResponseEntity.status(403).body(new MessageResponse("Error: Unauthorized access."));
         }
 
-        User staffUser = null;
+        // Keep an existing login link unless a different user is given explicitly.
         if (request.getUserId() != null) {
-            staffUser = userRepository.findById(request.getUserId()).orElse(null);
+            userRepository.findById(request.getUserId()).ifPresent(staff::setUser);
         }
 
         staff.setName(request.getName());
         staff.setDesignation(request.getDesignation());
+        if (request.getSpecialty() != null) {
+            staff.setSpecialty(request.getSpecialty());
+        }
+        if (request.getBio() != null) {
+            staff.setBio(request.getBio());
+        }
         staff.setBranch(branch);
-        staff.setUser(staffUser);
 
         staffRepository.save(staff);
         return ResponseEntity.ok(new MessageResponse("Staff member updated successfully!"));
@@ -1311,8 +1331,8 @@ public class BusinessController {
             return ResponseEntity.status(403).body(new MessageResponse("Error: Unauthorized access."));
         }
 
-        staffRepository.delete(staff);
-        return ResponseEntity.ok(new MessageResponse("Staff member deleted successfully!"));
+        // Same safe path as Team → Remove: refuses while upcoming bookings are assigned, ends the staff login.
+        return staffTeamController.remove(id, userDetails);
     }
 
     @GetMapping("/branches/{branchId}/working-hours")

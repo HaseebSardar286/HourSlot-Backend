@@ -44,6 +44,10 @@ import java.util.stream.Collectors;
 public class DiscoveryController {
 
     @Autowired
+    private com.duemet.organization.services.EntitlementService entitlementService;
+
+
+    @Autowired
     private BranchRepository branchRepository;
 
     @Autowired
@@ -216,10 +220,13 @@ public class DiscoveryController {
             business.getPrimaryCategory().getName();
         }
 
-        List<Branch> branches = branchRepository.findByBusiness(business);
+        List<Branch> branches = new ArrayList<>(branchRepository.findByBusiness(business));
+        branches.removeIf(b -> !b.isActive()); // frozen by plan: not bookable
         List<com.duemet.catalog.model.Service> services = serviceRepository.findByBusiness(business);
 
-        List<Staff> staff = staffRepository.findByBusiness(business);
+        List<Staff> staff = new ArrayList<>(staffRepository.findByBusiness(business));
+        staff.removeIf(member -> !member.isActive()); // paused staff are not bookable
+        staff.forEach(member -> member.setUser(null)); // never expose staff accounts publicly
         attachAllocatedServices(staff, business, services);
 
         List<Review> reviews = reviewRepository.findByBusinessOrderByCreatedAtDesc(business);
@@ -235,7 +242,9 @@ public class DiscoveryController {
         profile.setServices(services);
         profile.setStaff(staff);
         profile.setReviews(reviews);
-        profile.setPackages(servicePackageRepository.findByBusinessAndActiveTrue(business));
+        // Packages are only on sale while the plan includes them.
+        profile.setPackages(entitlementService.allowsForBusiness(business.getId(), com.duemet.organization.services.EntitlementService.PACKAGES)
+                ? servicePackageRepository.findByBusinessAndActiveTrue(business) : new ArrayList<>());
         profile.setAverageRating(avgRating);
 
         return ResponseEntity.ok(profile);
