@@ -5,7 +5,6 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.security.SecureRandom;
 import java.util.*;
 
 /**
@@ -18,6 +17,8 @@ public class TestBusinessService {
 
     public static final String PREFIX = "duemet-test-";
     public static final String DOMAIN = "duemet-test.example";
+    /** Same simple password for every test owner (test data only, never real accounts). */
+    public static final String PASSWORD = "TestPass#2026";
 
     /** plan, slug suffix, name, category slug, description, branch names, staff names, services (name|minutes|price). */
     private record Def(String plan, String key, String name, String category, String about,
@@ -50,7 +51,6 @@ public class TestBusinessService {
     private final PasswordEncoder passwords;
     private final PlanCatalogService plans;
     private final com.duemet.organization.repository.AuditEventRepository auditEvents;
-    private final SecureRandom random = new SecureRandom();
 
     public TestBusinessService(JdbcSupport jdbc, PasswordEncoder passwords, PlanCatalogService plans,
                                com.duemet.organization.repository.AuditEventRepository auditEvents) {
@@ -66,6 +66,7 @@ public class TestBusinessService {
                        (b.publish_status = 'PUBLISHED' AND b.status = 'APPROVED') AS visible,
                        COALESCE((SELECT p.code FROM organization_subscriptions s JOIN subscription_plans p ON p.id = s.plan_id
                          WHERE s.organization_id = b.organization_id ORDER BY s.id DESC LIMIT 1), 'STARTER') AS plan,
+                       :pw AS password,
                        (SELECT u.email FROM users u WHERE u.email = 'owner-' || substr(b.slug, :n) || '@' || :d) AS "ownerEmail",
                        (SELECT count(*) FROM branches br WHERE br.business_id = b.id AND br.deleted_at IS NULL) AS branches,
                        (SELECT count(*) FROM staff s JOIN branches br ON br.id = s.branch_id
@@ -73,7 +74,7 @@ public class TestBusinessService {
                   FROM businesses b
                  WHERE b.slug LIKE :p AND b.deleted_at IS NULL
                  ORDER BY b.id
-                """, jdbc.params().addValue("p", PREFIX + "%").addValue("n", PREFIX.length() + 1).addValue("d", DOMAIN));
+                """, jdbc.params().addValue("p", PREFIX + "%").addValue("n", PREFIX.length() + 1).addValue("d", DOMAIN).addValue("pw", PASSWORD));
     }
 
     /** Creates whichever of the four are missing. Returns the new owner logins (passwords are shown only once). */
@@ -104,7 +105,7 @@ public class TestBusinessService {
         record(adminId, visible ? "TEST_BUSINESS_SHOWN" : "TEST_BUSINESS_HIDDEN", "business", businessId, Map.of());
     }
 
-    /** New owner password (for logging in as the test business). */
+    /** Puts the owner password back to {@link #PASSWORD} (if it was changed while testing). */
     @Transactional
     public Map<String, Object> resetPassword(Long businessId, Long adminId) {
         String slug = requireTest(businessId);
@@ -141,10 +142,7 @@ public class TestBusinessService {
     }
 
     private String newPassword() {
-        String chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
-        StringBuilder sb = new StringBuilder("Test-");
-        for (int i = 0; i < 10; i++) sb.append(chars.charAt(random.nextInt(chars.length())));
-        return sb.append("#7").toString();
+        return PASSWORD;
     }
 
     private Long create(Def d, String slug, String password) {
