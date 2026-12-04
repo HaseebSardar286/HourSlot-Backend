@@ -17,6 +17,10 @@ import java.util.List;
 
 @Component
 public class BookingReminderJob {
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.duemet.organization.services.SystemSettingService platformSettings;
+
     private static final Logger log = LogManager.getLogger(BookingReminderJob.class);
 
     private static final java.time.format.DateTimeFormatter WHEN =
@@ -44,8 +48,11 @@ public class BookingReminderJob {
 
     @Scheduled(cron = "${duemet.reminders.cron:0 */15 * * * *}")
     public void sendReminders() {
-        remindWindow("REMINDER_24H", Duration.ofHours(23).plusMinutes(45), Duration.ofHours(24).plusMinutes(15),
-                "Appointment tomorrow", "You have a confirmed appointment within 24 hours.");
+        // First reminder: hours before set in Admin → Settings → Booking rules (default 24).
+        int h = platformSettings == null ? 24 : platformSettings.integer("booking.reminderHours");
+        remindWindow("REMINDER_24H", Duration.ofHours(h).minusMinutes(15), Duration.ofHours(h).plusMinutes(15),
+                h == 24 ? "Appointment tomorrow" : "Appointment reminder",
+                "You have a confirmed appointment in about " + h + " hours.");
         remindWindow("REMINDER_2H", Duration.ofHours(1).plusMinutes(45), Duration.ofHours(2).plusMinutes(15),
                 "Appointment soon", "Your appointment starts in about 2 hours.");
     }

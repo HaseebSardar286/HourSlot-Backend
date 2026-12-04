@@ -17,6 +17,11 @@ import java.util.*;
 @Service
 public class PlanCatalogService {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    @org.springframework.context.annotation.Lazy
+    private PlanLimitService planLimits;
+
+
     public static final int UNLIMITED = -1;
 
     private final JdbcSupport jdbc;
@@ -50,6 +55,110 @@ public class PlanCatalogService {
                 SELECT code, label, kind, unit, description, sort_order AS "sortOrder", visible, enforced
                 FROM plan_features
                 """ + (visibleOnly ? " WHERE visible " : "") + " ORDER BY sort_order, label", Map.of());
+    }
+
+    // ------------------------------------------------------------------ menus (which pages each feature opens)
+
+    /**
+     * Checks built into the code for a feature, beyond any menu it opens. Shown to admins so the plans page tells
+     * the whole story of what switching a feature off does. Menus are separate and fully editable.
+     */
+    private static final Map<String, List<String>> CODE_CHECKS = Map.ofEntries(
+            Map.entry("max_branches", List.of("Adding a branch")),
+            Map.entry("max_staff", List.of("Adding a staff member", "Accepting a staff invite")),
+            Map.entry("max_service_areas", List.of("Adding a home-service area")),
+            Map.entry("max_bookings_monthly", List.of("Customers booking online (owners can always add bookings)", "80% / 100% alerts to the owner")),
+            Map.entry("max_quotes_monthly", List.of("Sending a quote")),
+            Map.entry("peak_pricing", List.of("Saving peak-pricing rules", "Peak prices applied to bookings")),
+            Map.entry("packages", List.of("Creating and selling session packages")),
+            Map.entry("promo_codes", List.of("Creating or switching on a promo code", "Promo codes at checkout")),
+            Map.entry("customer_records", List.of("Adding customer notes", "Setting customer tags")),
+            Map.entry("waitlist", List.of("Customers joining the waitlist")),
+            Map.entry("home_service", List.of("Adding home-service areas")),
+            Map.entry("priority_support", List.of("Support tickets open as High (Urgent for payments) and go to the top of the queue"))
+    );
+
+    private volatile List<Map<String, Object>> menuCache;
+    private volatile long menuCacheAt;
+
+    /** All owner menus with the feature each needs. Cached for 30 seconds; saving through the admin page clears it. */
+    public List<Map<String, Object>> menus() {
+        List<Map<String, Object>> cached = menuCache;
+        if (cached != null && System.currentTimeMillis() - menuCacheAt < 30_000) {
+            return cached;
+        }
+        List<Map<String, Object>> rows = jdbc.jdbc().queryForList("""
+                SELECT menu_key AS "key", audience, group_label AS "group", label, sort_order AS "sortOrder",
+                       feature_code AS "featureCode", when_locked AS "whenLocked", api_paths AS "apiPaths",
+                       always_open AS "alwaysOpen"
+                FROM plan_menus ORDER BY audience, sort_order, label
+                """, Map.of());
+        menuCache = List.copyOf(rows);
+        menuCacheAt = System.currentTimeMillis();
+        return menuCache;
+    }
+
+    /** Admin feature list: each feature plus the menus it opens and the checks built into the code. */
+    public List<Map<String, Object>> adminFeatures() {
+        List<Map<String, Object>> menus = menus();
+        List<Map<String, Object>> out = new java.util.ArrayList<>();
+        for (Map<String, Object> f : features(false)) {
+            Map<String, Object> row = new LinkedHashMap<>(f);
+            String code = (String) f.get("code");
+            List<String> opens = menus.stream().filter(m -> code.equals(m.get("featureCode")))
+                    .map(m -> ("PROVIDER".equals(m.get("audience")) ? "Solo · " : "") + m.get("group") + " › " + m.get("label"))
+                    .toList();
+            List<String> checks = CODE_CHECKS.getOrDefault(code, List.of());
+            row.put("menus", opens);
+            row.put("checks", checks);
+            // A feature does something once a menu needs it or the code checks it; otherwise it only shows on plans.
+            row.put("enforced", !opens.isEmpty() || !checks.isEmpty());
+            out.add(row);
+        }
+        return out;
+    }
+
+    /** Saves menu rules: [{key, featureCode (null = open on every plan), whenLocked: LOCK|HIDE}]. */
+    @Transactional
+    public List<Map<String, Object>> saveMenus(List<Map<String, Object>> rows, Long adminId) {
+        Map<String, Map<String, Object>> known = new HashMap<>();
+        for (Map<String, Object> m : menus()) {
+            known.put((String) m.get("key"), m);
+        }
+        // Only on/off features can open a menu (a number limit is checked where things are added).
+        java.util.Set<String> featureCodes = new java.util.HashSet<>();
+        for (Map<String, Object> f : features(false)) {
+            if ("FEATURE".equals(f.get("kind"))) {
+                featureCodes.add((String) f.get("code"));
+            }
+        }
+        int changed = 0;
+        for (Map<String, Object> r : rows) {
+            String key = str(r.get("key"));
+            Map<String, Object> menu = known.get(key);
+            if (menu == null) {
+                throw new IllegalArgumentException("Unknown menu " + key);
+            }
+            String feature = str(r.get("featureCode"));
+            if (feature != null && feature.isBlank()) {
+                feature = null;
+            }
+            if (feature != null && !featureCodes.contains(feature)) {
+                throw new IllegalArgumentException("Menus can only need an on/off feature, not " + feature + ".");
+            }
+            if (feature != null && Boolean.TRUE.equals(menu.get("alwaysOpen"))) {
+                throw new IllegalArgumentException(menu.get("label")
+                        + " is always open: owners need it to reach their plan and support.");
+            }
+            String when = "HIDE".equalsIgnoreCase(str(r.get("whenLocked"))) ? "HIDE" : "LOCK";
+            changed += jdbc.update("""
+                    UPDATE plan_menus SET feature_code = :f, when_locked = :w, updated_at = now()
+                    WHERE menu_key = :k AND (feature_code IS DISTINCT FROM :f OR when_locked <> :w)
+                    """, jdbc.params().addValue("k", key).addValue("f", feature).addValue("w", when));
+        }
+        menuCache = null;
+        audit.record(adminId, "PLAN_MENUS_SAVED", "plan_menus", null, Map.of("changedMenus", changed, "rows", rows));
+        return menus();
     }
 
     /** Plans with their values. {@code includeHidden} = admin view (hidden plans too). */
@@ -253,6 +362,8 @@ public class PlanCatalogService {
                 WHERE id = :id
                 """, jdbc.params().addValue("id", subscriptionId).addValue("o", clean.isEmpty() ? null : jdbc.jsonb(clean)));
         audit.record(adminId, "PLAN_OVERRIDES_SET", "organization_subscription", subscriptionId, Map.of("overrides", clean));
+        jdbc.findOne("SELECT organization_id FROM organization_subscriptions WHERE id = :id",
+                jdbc.params().addValue("id", subscriptionId), (rs, i) -> rs.getLong(1)).ifPresent(planLimits::reconcile);
     }
 
     /**
@@ -289,6 +400,7 @@ public class PlanCatalogService {
                     WHERE id = :id
                     """, params.addValue("id", subId));
         }
+        planLimits.reconcile(organizationId);
         audit.record(adminId, "PLAN_GRANTED", "organization", organizationId,
                 Map.of("plan", planCode, "days", days, "note", note == null ? "" : note));
     }

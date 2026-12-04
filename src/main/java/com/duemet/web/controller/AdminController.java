@@ -624,7 +624,9 @@ public class AdminController {
 
     @GetMapping("/settings")
     public ResponseEntity<Map<String, Object>> getSettings() {
-        return ResponseEntity.ok(systemSettingService.asAdminSettings());
+        Map<String, Object> body = new java.util.LinkedHashMap<>(systemSettingService.asAdminSettings());
+        body.put("settings", systemSettingService.catalogue());
+        return ResponseEntity.ok(body);
     }
 
     @PutMapping("/settings")
@@ -632,6 +634,16 @@ public class AdminController {
             @RequestBody Map<String, Object> settingsUpdate,
             @AuthenticationPrincipal CustomUserDetails adminDetails,
             HttpServletRequest request) {
+        // New admin page: {settings: {key: value}} for any setting in the catalogue.
+        if (settingsUpdate.get("settings") instanceof Map<?, ?> values) {
+            User actor = userRepository.findById(adminDetails.getId()).orElse(null);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> typed = (Map<String, Object>) values;
+            systemSettingService.saveAll(typed, actor);
+            logAction(adminDetails.getId(), "UPDATE_SYSTEM_SETTINGS", "SystemSetting", 0L,
+                    "Updated platform settings: " + String.join(", ", typed.keySet()), request.getRemoteAddr());
+            return getSettings();
+        }
         boolean registrationOpen = Boolean.parseBoolean(String.valueOf(settingsUpdate.getOrDefault("registrationOpen", true)));
         String currencies = String.valueOf(settingsUpdate.getOrDefault("supportedCurrencies", "USD,PKR,AED,EUR,GBP"));
         String defaultCurrency = String.valueOf(settingsUpdate.getOrDefault("defaultCurrency", "PKR"));

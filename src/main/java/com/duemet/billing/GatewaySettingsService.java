@@ -135,6 +135,18 @@ public class GatewaySettingsService {
         listeners.forEach(Runnable::run);
     }
 
+    /** Saves a plain setting (e.g. Duemet's bank details); an empty value removes it. */
+    @Transactional
+    public void putPlain(String settingKey, String value, Long adminUserId) {
+        if (value == null || value.isBlank()) {
+            jdbc.update("DELETE FROM platform_settings WHERE setting_key = :k", jdbc.params().addValue("k", settingKey));
+        } else {
+            put(settingKey, value.trim(), adminUserId);
+        }
+        loaded = false;
+        listeners.forEach(Runnable::run);
+    }
+
     private void saveSecret(String settingKey, Object value, boolean clear, Long adminUserId) {
         if (clear) {
             jdbc.update("DELETE FROM platform_settings WHERE setting_key = :k", jdbc.params().addValue("k", settingKey));

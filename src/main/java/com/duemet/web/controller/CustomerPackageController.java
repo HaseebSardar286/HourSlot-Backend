@@ -42,6 +42,9 @@ public class CustomerPackageController {
     @Autowired
     private com.duemet.billing.PackagePurchaseService packagePurchases;
 
+    @Autowired
+    private com.duemet.organization.services.EntitlementService entitlementService;
+
     @GetMapping("/customer/packages")
     @PreAuthorize("hasAnyRole('CUSTOMER', 'BUSINESS_OWNER')")
     public ResponseEntity<?> getCustomerPackages(@AuthenticationPrincipal CustomUserDetails userDetails) {
@@ -104,6 +107,12 @@ public class CustomerPackageController {
                 .orElseThrow(() -> new RuntimeException("Service Package not found."));
 
         if (!servicePackage.isActive() || servicePackage.getDeletedAt() != null) {
+            return ResponseEntity.badRequest().body(new MessageResponse("This package is no longer on sale."));
+        }
+        // Packages are a plan feature: if the business's plan no longer includes them, new sales stop
+        // (packages customers already bought keep working).
+        if (servicePackage.getBusiness() == null || !entitlementService.allowsForBusiness(servicePackage.getBusiness().getId(),
+                com.duemet.organization.services.EntitlementService.PACKAGES)) {
             return ResponseEntity.badRequest().body(new MessageResponse("This package is no longer on sale."));
         }
 

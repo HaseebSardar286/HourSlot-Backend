@@ -36,6 +36,31 @@ public class AdminGeoController {
         private String status;
     }
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.duemet.geo.services.GeoAreaService areas;
+
+    /** Every area with where it came from (OpenStreetMap or added by an admin) and how many places use it. */
+    @GetMapping("/overview")
+    public ResponseEntity<?> overview() {
+        return ResponseEntity.ok(areas.adminList());
+    }
+
+    @PutMapping("/{id}/status")
+    public ResponseEntity<?> status(@PathVariable Long id, @RequestBody java.util.Map<String, String> body) {
+        areas.setStatus(id, body.get("status"));
+        return ResponseEntity.ok(areas.area(id));
+    }
+
+    /** Moves every business area, address and request from this area to another, and retires this one. */
+    @PostMapping("/{id}/merge")
+    public ResponseEntity<?> merge(@PathVariable Long id, @RequestBody java.util.Map<String, Object> body) {
+        Object into = body.get("intoId");
+        if (!(into instanceof Number n)) {
+            throw new IllegalArgumentException("Choose the area to keep.");
+        }
+        return ResponseEntity.ok(areas.merge(id, n.longValue()));
+    }
+
     @GetMapping
     public ResponseEntity<?> list() {
         return ResponseEntity.ok(geoAreaRepository.findAll());

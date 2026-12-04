@@ -125,6 +125,69 @@ public class StaffInviteService {
         return payload;
     }
 
+    /** Invite a staff member the owner already added, so their login links to that record (no duplicate). */
+    @Transactional
+    public Map<String, Object> inviteExisting(Organization organization, Business business, User inviter, Staff staff, String email) {
+        if (email == null || email.isBlank() || !email.contains("@")) {
+            throw new IllegalArgumentException("Enter the staff member's email address.");
+        }
+        if (staff.getUser() != null) {
+            throw new IllegalStateException(staff.getDisplayName() + " already has a login.");
+        }
+        staffInviteRepository.findPendingForStaff(staff.getId()).ifPresent(old -> {
+            old.setStatus(StaffInvite.REVOKED);
+            staffInviteRepository.save(old);
+        });
+        String rawToken = newToken();
+        StaffInvite invite = staffInviteRepository.save(StaffInvite.builder()
+                .organization(organization)
+                .business(business)
+                .branch(staff.getBranch())
+                .staffId(staff.getId())
+                .email(email.trim().toLowerCase(Locale.ROOT))
+                .displayName(staff.getDisplayName())
+                .designation(staff.getDesignation())
+                .tokenHash(TokenHashes.sha256(rawToken))
+                .status(StaffInvite.PENDING)
+                .invitedBy(inviter)
+                .expiresAt(LocalDateTime.now().plusDays(7))
+                .build());
+        return sendAndView(invite, business, rawToken);
+    }
+
+    /** New link (old one stops working), 7 more days, email sent again. */
+    @Transactional
+    public Map<String, Object> resend(Organization organization, Long inviteId) {
+        StaffInvite invite = staffInviteRepository.findByIdAndOrganization(inviteId, organization)
+                .orElseThrow(() -> new IllegalArgumentException("Invite not found."));
+        if (StaffInvite.ACCEPTED.equals(invite.getStatus())) {
+            throw new IllegalStateException("This invite was already accepted.");
+        }
+        String rawToken = newToken();
+        invite.setTokenHash(TokenHashes.sha256(rawToken));
+        invite.setStatus(StaffInvite.PENDING);
+        invite.setExpiresAt(LocalDateTime.now().plusDays(7));
+        staffInviteRepository.save(invite);
+        return sendAndView(invite, invite.getBusiness(), rawToken);
+    }
+
+    private static String newToken() {
+        return UUID.randomUUID().toString().replace("-", "") + UUID.randomUUID().toString().replace("-", "");
+    }
+
+    private Map<String, Object> sendAndView(StaffInvite invite, Business business, String rawToken) {
+        String acceptUrl = frontendBaseUrl + "/auth/accept-invite?token=" + rawToken;
+        String[] names = staffInviteRepository.names(invite.getId());
+        mailService.sendStaffInviteEmail(invite.getEmail(), invite.getDisplayName(),
+                names[0] != null ? names[0] : business.getName(), names[1] != null ? names[1] : "", acceptUrl);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("invite", toView(invite));
+        payload.put("inviteToken", rawToken);
+        payload.put("acceptPath", "/auth/accept-invite?token=" + rawToken);
+        payload.put("acceptUrl", acceptUrl);
+        return payload;
+    }
+
     @Transactional(readOnly = true)
     public Map<String, Object> preview(String rawToken) {
         StaffInvite invite = requirePending(rawToken);
@@ -132,9 +195,11 @@ public class StaffInviteService {
         view.put("email", invite.getEmail());
         view.put("displayName", invite.getDisplayName());
         view.put("designation", invite.getDesignation());
-        view.put("businessName", invite.getBusiness().getName());
-        view.put("branchName", invite.getBranch().getName());
+        String[] names = staffInviteRepository.names(invite.getId());
+        view.put("businessName", names[0]);
+        view.put("branchName", names[1]);
         view.put("expiresAt", invite.getExpiresAt());
+        view.put("existingAccount", userRepository.findByEmail(invite.getEmail()).isPresent());
         return view;
     }
 
@@ -145,13 +210,23 @@ public class StaffInviteService {
             throw new IllegalArgumentException("Password must be at least 6 characters.");
         }
 
-        entitlementService.requireHeadroom(
-                invite.getOrganization(),
-                EntitlementService.MAX_STAFF,
-                entitlementService.countStaff(invite.getOrganization()),
-                "staff members");
+        Staff linked = invite.getStaffId() == null ? null : staffRepository.findById(invite.getStaffId())
+                .orElseThrow(() -> new IllegalStateException("This staff member was removed. Ask the business for a new invite."));
+        if (linked != null && linked.getUser() != null) {
+            throw new IllegalStateException("This staff member already has a login.");
+        }
+        if (linked == null) {
+            entitlementService.requireHeadroom(
+                    invite.getOrganization(),
+                    EntitlementService.MAX_STAFF,
+                    entitlementService.countStaff(invite.getOrganization()),
+                    "staff members");
+        }
 
         User user = userRepository.findByEmail(invite.getEmail()).orElse(null);
+        if (user != null && staffRepository.findByUser(user).isPresent()) {
+            throw new IllegalStateException("This account is already a staff member at a business. Use a different email.");
+        }
         if (user == null) {
             user = User.builder()
                     .email(invite.getEmail())
@@ -164,11 +239,13 @@ public class StaffInviteService {
             user.setRole(UserRole.BUSINESS_STAFF);
             user = userRepository.save(user);
         } else {
-            user.setPasswordHash(passwordEncoder.encode(password));
+            if (user.getPasswordHash() == null || !passwordEncoder.matches(password, user.getPasswordHash())) {
+                throw new IllegalArgumentException("This email already has a Duemet account. Enter that account's password to join.");
+            }
             if (firstName != null && !firstName.isBlank()) {
                 user.setFirstName(firstName.trim());
             }
-            if (lastName != null) {
+            if (lastName != null && !lastName.isBlank()) {
                 user.setLastName(lastName.trim());
             }
             if (phoneNumber != null && !phoneNumber.isBlank()) {
@@ -198,13 +275,19 @@ public class StaffInviteService {
                 invite.getBranch(),
                 null);
 
-        Staff staff = staffRepository.save(Staff.builder()
-                .branch(invite.getBranch())
-                .user(user)
-                .displayName(invite.getDisplayName())
-                .designation(invite.getDesignation())
-                .active(true)
-                .build());
+        Staff staff;
+        if (linked != null) {
+            linked.setUser(user);
+            staff = staffRepository.save(linked);
+        } else {
+            staff = staffRepository.save(Staff.builder()
+                    .branch(invite.getBranch())
+                    .user(user)
+                    .displayName(invite.getDisplayName())
+                    .designation(invite.getDesignation())
+                    .active(true)
+                    .build());
+        }
 
         invite.setStatus(StaffInvite.ACCEPTED);
         invite.setAcceptedAt(LocalDateTime.now());
@@ -231,8 +314,9 @@ public class StaffInviteService {
         view.put("status", invite.getStatus());
         view.put("expiresAt", invite.getExpiresAt());
         view.put("createdAt", invite.getCreatedAt());
+        view.put("staffId", invite.getStaffId());
         view.put("branchId", invite.getBranch() != null ? invite.getBranch().getId() : null);
-        view.put("branchName", invite.getBranch() != null ? invite.getBranch().getName() : null);
+        view.put("branchName", invite.getId() != null ? staffInviteRepository.names(invite.getId())[1] : null);
         return view;
     }
 

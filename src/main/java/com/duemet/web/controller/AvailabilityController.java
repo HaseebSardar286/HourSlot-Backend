@@ -72,6 +72,9 @@ public class AvailabilityController {
 
         Branch branch = branchRepository.findById(branchId)
                 .orElseThrow(() -> new RuntimeException("Branch not found."));
+        if (!branch.isActive()) {
+            throw new IllegalStateException("This branch isn't taking new bookings right now. Please choose another branch.");
+        }
         Service service = serviceRepository.findById(serviceId)
                 .orElseThrow(() -> new RuntimeException("Service not found."));
 

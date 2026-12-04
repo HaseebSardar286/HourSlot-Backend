@@ -25,6 +25,10 @@ import java.util.Map;
 @Component
 public class PendingRequestJob {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.duemet.organization.services.SystemSettingService platformSettings;
+
+
     private static final Logger log = LogManager.getLogger(PendingRequestJob.class);
     private static final DateTimeFormatter WHEN = DateTimeFormatter.ofPattern("EEE d MMM, h:mm a", Locale.ENGLISH);
 
@@ -69,7 +73,8 @@ public class PendingRequestJob {
                    AND b.confirm_nudged_at IS NULL
                    AND b.booking_time > :now AND b.booking_time <= :soon
                    AND NOT (b.payment_method = 'TRANSFER' AND b.payment_status = 'UNPAID')
-                """, jdbc.params().addValue("now", JdbcSupport.ts(now)).addValue("soon", JdbcSupport.ts(now.plusHours(24))));
+                """, jdbc.params().addValue("now", JdbcSupport.ts(now)).addValue("soon", JdbcSupport.ts(now.plusHours(
+                        platformSettings == null ? 24 : platformSettings.integer("booking.pendingReminderHours")))));
         for (Map<String, Object> r : rows) {
             Long id = ((Number) r.get("id")).longValue();
             jdbc.update("UPDATE bookings SET confirm_nudged_at = now() WHERE id = :id", jdbc.params().addValue("id", id));

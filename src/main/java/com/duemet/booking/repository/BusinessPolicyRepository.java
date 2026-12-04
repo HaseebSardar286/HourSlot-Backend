@@ -8,6 +8,10 @@ import java.math.BigDecimal;
 @Repository
 public class BusinessPolicyRepository {
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.duemet.organization.services.SystemSettingService platformSettings;
+
+
     /** A business's cancellation / no-show rules. Defaults allow free cancellation at any time. */
     public record BusinessPolicy(Long businessId, int freeCancelHours, BigDecimal lateCancelFeePercent,
                                  BigDecimal noShowFeePercent, int prepayAfterNoShows, String policyText) {
@@ -33,7 +37,13 @@ public class BusinessPolicyRepository {
                 rs.getBigDecimal("late_cancel_fee_percent"),
                 rs.getBigDecimal("no_show_fee_percent"),
                 rs.getInt("prepay_after_no_shows"),
-                rs.getString("policy_text"))).orElse(BusinessPolicy.defaults(businessId));
+                rs.getString("policy_text"))).orElseGet(() -> {
+                    // No policy of its own: the platform default free-cancellation window applies.
+                    BusinessPolicy d = BusinessPolicy.defaults(businessId);
+                    int hours = platformSettings == null ? 0 : platformSettings.integer("booking.defaultFreeCancelHours");
+                    return new BusinessPolicy(d.businessId(), hours, d.lateCancelFeePercent(), d.noShowFeePercent(),
+                            d.prepayAfterNoShows(), d.policyText());
+                });
     }
 
     public BusinessPolicy save(BusinessPolicy policy) {

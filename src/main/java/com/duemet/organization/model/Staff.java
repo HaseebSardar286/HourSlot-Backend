@@ -34,6 +34,12 @@ public class Staff {
 
     private String bio;
 
+    /** Profile photo shown to customers and on the team page. */
+    private String photoUrl;
+
+    /** Frozen because the plan has fewer staff places (not the owner's pause). */
+    private boolean planFrozen;
+
     @Builder.Default
     private BigDecimal ratingAvg = BigDecimal.ZERO;
 
@@ -64,6 +70,12 @@ public class Staff {
 
     public void setName(String name) {
         this.displayName = name;
+    }
+
+    /** Linked login (null = no app access yet). */
+    @JsonProperty("userId")
+    public Long getUserId() {
+        return user == null ? null : user.getId();
     }
 
     @JsonProperty("rating")

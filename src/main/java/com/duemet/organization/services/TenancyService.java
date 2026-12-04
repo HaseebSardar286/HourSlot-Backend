@@ -74,6 +74,14 @@ public class TenancyService {
             String region,
             String city,
             String timezone) {
+        // Regional defaults and operating countries (Admin → Settings → Regional defaults).
+        if (blankToNull(countryCode) == null) {
+            countryCode = systemSettingService.text("region.defaultCountry");
+        }
+        systemSettingService.requireOperatingCountry(countryCode);
+        if (blankToNull(timezone) == null) {
+            timezone = systemSettingService.text("region.defaultTimezone");
+        }
         String slug = uniqueOrgSlug(name, owner.getId());
         String resolvedCurrency = currency == null || currency.isBlank()
                 ? systemSettingService.defaultCurrency()
@@ -188,6 +196,7 @@ public class TenancyService {
 
     @Transactional(readOnly = true)
     public void assertCanCreateIndividualListing(User user) {
+        systemSettingService.requireSignupOpen("INDIVIDUAL", false);
         Optional<Business> existing = findBusinessForUser(user);
         if (existing.isPresent()) {
             Business business = existing.get();
@@ -214,6 +223,7 @@ public class TenancyService {
 
     @Transactional(readOnly = true)
     public void assertCanCreateBusinessListing(User user) {
+        systemSettingService.requireSignupOpen("BUSINESS", false);
         Optional<Business> existing = findBusinessForUser(user);
         if (existing.isPresent()) {
             Business business = existing.get();
