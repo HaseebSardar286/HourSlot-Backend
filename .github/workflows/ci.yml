@@ -12,6 +12,16 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+      # cache: maven covers ~/.m2/repository only; also keep the Maven download the wrapper fetches.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+      # Fetch Maven up front with retries, so a brief network error reaching Maven Central doesn't fail CI.
+      - name: Fetch Maven
+        run: |
+          for i in 1 2 3; do ./mvnw -B -q --version && exit 0; echo "Maven download failed (attempt $i), retrying..."; sleep 15; done
+          exit 1
       # Includes Testcontainers Postgres tests (Docker is available on ubuntu runners).
       - run: ./mvnw -B test
   secrets:
