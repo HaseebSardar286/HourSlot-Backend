@@ -44,6 +44,18 @@ public class UserProfileController {
     @Autowired
     private com.duemet.identity.repository.AuthRefreshTokenRepository authRefreshTokenRepository;
 
+    @Autowired
+    private com.duemet.identity.services.AccountDeletionService accountDeletionService;
+
+    @Autowired
+    private com.duemet.identity.security.AuthCookies authCookies;
+
+    @Data
+    public static class DeleteAccountRequest {
+        /** The signed-in user types DELETE to confirm. (No password check: accounts made with email codes have none they know.) */
+        private String confirm;
+    }
+
     @Data
     public static class ProfileUpdateRequest {
         private String firstName;
@@ -110,6 +122,23 @@ public class UserProfileController {
             authRefreshTokenRepository.revokeAllForUser(user.getId());
         }
         return ResponseEntity.ok(new MessageResponse("Profile updated successfully."));
+    }
+
+    /** Permanently delete the signed-in account (Google Play / App Store requirement). */
+    @PostMapping("/me/delete")
+    public ResponseEntity<?> deleteMe(@RequestBody DeleteAccountRequest request,
+                                      @AuthenticationPrincipal CustomUserDetails userDetails,
+                                      jakarta.servlet.http.HttpServletResponse response) {
+        if (request.getConfirm() == null || !"DELETE".equals(request.getConfirm().trim())) {
+            return ResponseEntity.badRequest().body(new MessageResponse("Type DELETE to confirm."));
+        }
+        User user = userRepository.findById(userDetails.getId()).orElseThrow();
+        if ("SUPER_ADMIN".equalsIgnoreCase(rbacService.resolveAppRole(user.getId()).name())) {
+            return ResponseEntity.badRequest().body(new MessageResponse("Platform admin accounts can't be deleted here."));
+        }
+        accountDeletionService.deleteAccount(user.getId());
+        authCookies.clear(response);
+        return ResponseEntity.ok(new MessageResponse("Your account has been deleted."));
     }
 
     @GetMapping("/me/notification-preferences")
